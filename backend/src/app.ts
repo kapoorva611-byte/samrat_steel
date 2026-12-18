@@ -6,6 +6,7 @@ import { godownsRouter } from "./modules/inventory/godowns.routes.js";
 import { stockRouter } from "./modules/inventory/stock.routes.js";
 import { dashboardRouter } from "./modules/dashboard/dashboard.routes.js";
 import { variantsRouter } from "./modules/catalogue/variants.routes.js";
+import { errorHandler } from "./middleware/errorHandler.js";
 
 export const app = express();
 
@@ -23,3 +24,9 @@ app.use("/api/godowns", godownsRouter);
 app.use("/api/stock", stockRouter);
 app.use("/api/dashboard", dashboardRouter);
 app.use("/api/variants", variantsRouter);
+
+app.use((_req, res) => {
+  res.status(404).json({ error: "Route not found" });
+});
+
+app.use(errorHandler);

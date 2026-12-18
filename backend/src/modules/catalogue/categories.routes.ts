@@ -1,5 +1,7 @@
 import { Router } from "express";
 import { prisma } from "../../db.js";
+import { validateBody } from "../../middleware/validate.js";
+import { categorySchema } from "./category.schemas.js";
 
 export const categoriesRouter = Router();
 
@@ -12,20 +14,9 @@ categoriesRouter.get("/", async (_req, res) => {
 });
 
 // POST /api/categories -> create a category
-categoriesRouter.post("/", async (req, res) => {
-  const name = String(req.body.name ?? "").trim();
-
-  if (name === "") {
-    return res.status(400).json({ error: "Category name is required" });
-  }
-
-  try {
-    const category = await prisma.category.create({ data: { name } });
-    res.status(201).json(category);
-  } catch (err: any) {
-    if (err.code === "P2002") {
-      return res.status(409).json({ error: "This category already exists" });
-    }
-    throw err;
-  }
+categoriesRouter.post("/", validateBody(categorySchema), async (req, res) => {
+  const category = await prisma.category.create({
+    data: { name: req.body.name },
+  });
+  res.status(201).json(category);
 });

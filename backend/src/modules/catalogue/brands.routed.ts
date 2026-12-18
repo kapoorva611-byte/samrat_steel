@@ -1,5 +1,7 @@
 import { Router } from "express";
 import { prisma } from "../../db.js";
+import { validateBody } from "../../middleware/validate.js";
+import { brandSchema } from "./brand.schemas.js";
 
 export const brandsRouter = Router();
 
@@ -10,20 +12,7 @@ brandsRouter.get("/", async (req, res) => {
 });
 
 // POST /api/brands  -> create a brand
-brandsRouter.post("/", async (req, res) => {
-  const name = String(req.body.name ?? "").trim();
-
-  if (name === "") {
-    return res.status(400).json({ error: "Brand name is required" });
-  }
-
-  try {
-    const brand = await prisma.brand.create({ data: { name } });
-    res.status(201).json(brand);
-  } catch (err: any) {
-    if (err.code === "P2002") {
-      return res.status(409).json({ error: "This brand already exists" });
-    }
-    throw err;
-  }
+brandsRouter.post("/", validateBody(brandSchema), async (req, res) => {
+  const brand = await prisma.brand.create({ data: { name: req.body.name } });
+  res.status(201).json(brand);
 });

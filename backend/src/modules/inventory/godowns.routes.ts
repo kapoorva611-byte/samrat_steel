@@ -1,5 +1,7 @@
 import { Router } from "express";
 import { prisma } from "../../db.js";
+import { validateBody } from "../../middleware/validate.js";
+import { godownSchema } from "./godown.schemas.js";
 
 export const godownsRouter = Router();
 
@@ -12,23 +14,12 @@ godownsRouter.get("/", async (_req, res) => {
 });
 
 // POST /api/godowns -> create a godown
-godownsRouter.post("/", async (req, res) => {
-  const name = String(req.body.name ?? "").trim();
-  const address = req.body.address ? String(req.body.address).trim() : undefined;
-
-  if (name === "") {
-    return res.status(400).json({ error: "Godown name is required" });
-  }
-
-  try {
-    const godown = await prisma.godown.create({
-      data: { name, ...(address ? { address } : {}) },
-    });
-    res.status(201).json(godown);
-  } catch (err: any) {
-    if (err.code === "P2002") {
-      return res.status(409).json({ error: "This godown already exists" });
-    }
-    throw err;
-  }
+godownsRouter.post("/", validateBody(godownSchema), async (req, res) => {
+  const godown = await prisma.godown.create({
+    data: {
+      name: req.body.name,
+      ...(req.body.address ? { address: req.body.address } : {}),
+    },
+  });
+  res.status(201).json(godown);
 });
