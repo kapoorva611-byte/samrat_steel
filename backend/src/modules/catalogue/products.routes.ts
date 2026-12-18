@@ -37,6 +37,7 @@ productsRouter.post("/", async (req, res) => {
             sku: String(v.sku).trim(),
             colour: v.colour,
             size: v.size,
+            reorderLevel: v.reorderLevel,
             listPrice: v.listPrice,
             ...(v.purchasePrice !== undefined
               ? { cost: { create: { purchasePrice: v.purchasePrice } } }
