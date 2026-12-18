@@ -1,0 +1,71 @@
+export type Brand = { id: number; name: string };
+export type Category = { id: number; name: string };
+export type Godown = { id: number; name: string; address: string | null; isActive: boolean };
+
+export type Variant = {
+  id: number;
+  productId: number;
+  sku: string;
+  colour: string | null;
+  size: string | null;
+  listPrice: string;
+  reorderLevel: number;
+  isActive: boolean;
+};
+
+export type Product = {
+  id: number;
+  name: string;
+  description: string | null;
+  isActive: boolean;
+  brand: Brand;
+  category: Category;
+  variants: Variant[];
+};
+
+export type ProductList = { items: Product[]; total: number; page: number; pageSize: number };
+
+export type StockLevel = {
+  variantId: number;
+  godownId: number;
+  quantity: number;
+  godown: Godown;
+  variant: Variant & { product: { id: number; name: string } };
+};
+
+export type Movement = {
+  id: number;
+  createdAt: string;
+  reason: string;
+  quantityChange: number;
+  note: string | null;
+  godown: { name: string };
+  variant: { sku: string; colour: string | null; size: string | null; product: { name: string } };
+  createdBy: { name: string } | null;
+};
+
+export type Summary = {
+  productCount: number;
+  variantCount: number;
+  totalUnits: number;
+  stockByGodown: { godownId: number; godown: string; units: number }[];
+  lowStock: {
+    variantId: number;
+    sku: string;
+    product: string;
+    colour: string | null;
+    size: string | null;
+    reorderLevel: number;
+    total: number;
+  }[];
+  recentMovements: {
+    id: number;
+    createdAt: string;
+    reason: string;
+    quantityChange: number;
+    godown: string;
+    product: string;
+    sku: string;
+    note: string | null;
+  }[];
+};

@@ -64,7 +64,11 @@ stockRouter.get(
   const movements = await prisma.stockMovement.findMany({
     orderBy: { createdAt: "desc" },
     take: 100,
-    include: { createdBy: { select: { id: true, name: true } } },
+    include: {
+      godown: true,
+      variant: { include: { product: true } },
+      createdBy: { select: { id: true, name: true } },
+    },
   });
   res.json(movements);
   },

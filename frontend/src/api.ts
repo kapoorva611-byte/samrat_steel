@@ -19,12 +19,18 @@ export async function api<T>(
     body: hasBody ? JSON.stringify(options.body) : undefined,
   });
 
-  const data: { error?: string } | null = await response
+  const data: { error?: string; details?: { field: string; message: string }[] } | null = await response
     .json()
     .catch(() => null);
 
   if (!response.ok) {
-    throw new ApiError(data?.error ?? "Something went wrong", response.status);
+    const details = Array.isArray(data?.details)
+      ? data.details.map((detail) => `${detail.field}: ${detail.message}`).join("; ")
+      : "";
+    throw new ApiError(
+      [data?.error ?? "Something went wrong", details].filter(Boolean).join(" - "),
+      response.status,
+    );
   }
 
   return data as T;
