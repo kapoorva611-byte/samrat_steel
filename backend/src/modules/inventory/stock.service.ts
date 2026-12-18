@@ -121,3 +121,62 @@ export async function transferStock(input: TransferStockInput) {
     return { transferId, variantId, fromGodownId, toGodownId, quantity };
   });
 }
+
+type AdjustStockInput = {
+  variantId: number;
+  godownId: number;
+  quantityChange: number;
+  reason: "ADJUSTMENT" | "DAMAGE";
+  note: string;
+};
+
+export async function adjustStock(input: AdjustStockInput) {
+  const { variantId, godownId, quantityChange, reason, note } = input;
+
+  if (!Number.isInteger(variantId) || !Number.isInteger(godownId)) {
+    throw new AppError("variantId and godownId must be whole numbers");
+  }
+  if (!Number.isInteger(quantityChange) || quantityChange === 0) {
+    throw new AppError("quantityChange must be a whole number and not zero");
+  }
+  if (reason !== "ADJUSTMENT" && reason !== "DAMAGE") {
+    throw new AppError("reason must be ADJUSTMENT or DAMAGE");
+  }
+  if (reason === "DAMAGE" && quantityChange > 0) {
+    throw new AppError("Damaged stock must reduce the quantity");
+  }
+  if (!note || note.trim() === "") {
+    throw new AppError("A note explaining the adjustment is required");
+  }
+
+  return prisma.$transaction(async (tx) => {
+    if (quantityChange < 0) {
+      const amount = -quantityChange;
+
+      const taken = await tx.stockLevel.updateMany({
+        where: { variantId, godownId, quantity: { gte: amount } },
+        data: { quantity: { decrement: amount } },
+      });
+
+      if (taken.count === 0) {
+        const current = await tx.stockLevel.findUnique({
+          where: { variantId_godownId: { variantId, godownId } },
+        });
+        throw new AppError(
+          `Not enough stock. Only ${current?.quantity ?? 0} in this godown`,
+          409,
+        );
+      }
+    } else {
+      await tx.stockLevel.upsert({
+        where: { variantId_godownId: { variantId, godownId } },
+        update: { quantity: { increment: quantityChange } },
+        create: { variantId, godownId, quantity: quantityChange },
+      });
+    }
+
+    return tx.stockMovement.create({
+      data: { variantId, godownId, quantityChange, reason, note: note.trim() },
+    });
+  });
+}

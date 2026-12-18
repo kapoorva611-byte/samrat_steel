@@ -11,23 +11,25 @@ generator client {
 datasource db {
   provider = "postgresql"
 }
+
 model Brand {
-  id        Int      @id @default(autoincrement())
-  name      String   @unique
-  createdAt DateTime @default(now())
+  id        Int       @id @default(autoincrement())
+  name      String    @unique
+  createdAt DateTime  @default(now())
   products  Product[]
 
   @@map("brands")
 }
 
 model Category {
-  id        Int      @id @default(autoincrement())
-  name      String   @unique
-  createdAt DateTime @default(now())
+  id        Int       @id @default(autoincrement())
+  name      String    @unique
+  createdAt DateTime  @default(now())
   products  Product[]
 
   @@map("categories")
 }
+
 model Product {
   id          Int      @id @default(autoincrement())
   name        String
@@ -48,18 +50,19 @@ model Product {
 }
 
 model ProductVariant {
-  id        Int      @id @default(autoincrement())
-  productId Int
-  sku       String   @unique
-  colour    String?
-  size      String?
-  listPrice Decimal  @db.Decimal(12, 2)
-  isActive  Boolean  @default(true)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id           Int      @id @default(autoincrement())
+  productId    Int
+  sku          String   @unique
+  colour       String?
+  size         String?
+  listPrice    Decimal  @db.Decimal(12, 2)
+  reorderLevel Int      @default(0)
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 
-  product Product      @relation(fields: [productId], references: [id])
-  cost    VariantCost?
+  product        Product         @relation(fields: [productId], references: [id])
+  cost           VariantCost?
   stockLevels    StockLevel[]
   stockMovements StockMovement[]
 

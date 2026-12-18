@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { prisma } from "../../db.js";
 import { AppError } from "../../errors.js";
-import { receiveStock, transferStock } from "./stock.service.js";
+import { adjustStock, receiveStock, transferStock } from "./stock.service.js";
 
 export const stockRouter = Router();
 
@@ -35,6 +35,28 @@ stockRouter.post("/transfers", async (req, res) => {
       toGodownId: Number(req.body.toGodownId),
       quantity: Number(req.body.quantity),
       note: req.body.note,
+    });
+    res.status(201).json(result);
+  } catch (err: any) {
+    if (err instanceof AppError) {
+      return res.status(err.status).json({ error: err.message });
+    }
+    if (err.code === "P2003") {
+      return res.status(400).json({ error: "Variant or godown does not exist" });
+    }
+    throw err;
+  }
+});
+
+// POST /api/stock/adjustments -> damage or count correction
+stockRouter.post("/adjustments", async (req, res) => {
+  try {
+    const result = await adjustStock({
+      variantId: Number(req.body.variantId),
+      godownId: Number(req.body.godownId),
+      quantityChange: Number(req.body.quantityChange),
+      reason: req.body.reason,
+      note: String(req.body.note ?? ""),
     });
     res.status(201).json(result);
   } catch (err: any) {
