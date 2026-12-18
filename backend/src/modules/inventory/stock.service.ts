@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { prisma } from "../../db.js";
 import { AppError } from "../../errors.js";
 
@@ -36,5 +37,87 @@ export async function receiveStock(input: ReceiveStockInput) {
     });
 
     return { level, movement };
+  });
+}
+
+type TransferStockInput = {
+  variantId: number;
+  fromGodownId: number;
+  toGodownId: number;
+  quantity: number;
+  note?: string;
+};
+
+export async function transferStock(input: TransferStockInput) {
+  const { variantId, fromGodownId, toGodownId, quantity, note } = input;
+
+  if (
+    !Number.isInteger(variantId) ||
+    !Number.isInteger(fromGodownId) ||
+    !Number.isInteger(toGodownId)
+  ) {
+    throw new AppError(
+      "variantId, fromGodownId and toGodownId must be whole numbers",
+    );
+  }
+  if (!Number.isInteger(quantity) || quantity <= 0) {
+    throw new AppError("Quantity must be a positive whole number");
+  }
+  if (fromGodownId === toGodownId) {
+    throw new AppError("Source and destination must be different godowns");
+  }
+
+  return prisma.$transaction(async (tx) => {
+    // Take stock out only if enough is available (one atomic command).
+    const taken = await tx.stockLevel.updateMany({
+      where: { variantId, godownId: fromGodownId, quantity: { gte: quantity } },
+      data: { quantity: { decrement: quantity } },
+    });
+
+    if (taken.count === 0) {
+      const current = await tx.stockLevel.findUnique({
+        where: { variantId_godownId: { variantId, godownId: fromGodownId } },
+      });
+      const available = current?.quantity ?? 0;
+      throw new AppError(
+        `Not enough stock. Only ${available} available in the source godown`,
+        409,
+      );
+    }
+
+    // Add stock to the destination.
+    await tx.stockLevel.upsert({
+      where: { variantId_godownId: { variantId, godownId: toGodownId } },
+      update: { quantity: { increment: quantity } },
+      create: { variantId, godownId: toGodownId, quantity },
+    });
+
+    // Link both history rows with one transfer ID.
+    const transferId = randomUUID();
+
+    await tx.stockMovement.createMany({
+      data: [
+        {
+          variantId,
+          godownId: fromGodownId,
+          quantityChange: -quantity,
+          reason: "TRANSFER_OUT",
+          ...(note !== undefined ? { note } : {}),
+          referenceType: "TRANSFER",
+          referenceId: transferId,
+        },
+        {
+          variantId,
+          godownId: toGodownId,
+          quantityChange: quantity,
+          reason: "TRANSFER_IN",
+          ...(note !== undefined ? { note } : {}),
+          referenceType: "TRANSFER",
+          referenceId: transferId,
+        },
+      ],
+    });
+
+    return { transferId, variantId, fromGodownId, toGodownId, quantity };
   });
 }
