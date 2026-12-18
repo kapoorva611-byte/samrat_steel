@@ -1,3 +1,9 @@
 node_modules
 .env
 generated
+dist
+.agents
+.claude
+.cursor
+.devin
+.windsurf
