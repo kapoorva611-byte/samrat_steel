@@ -6,20 +6,61 @@ import { productCreateSchema } from "./product.schemas.js";
 
 export const productsRouter = Router();
 
+function parsePositiveIntegerQuery(value: unknown): number | undefined | null {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !/^[1-9]\d*$/.test(value)) return null;
+
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) ? parsed : null;
+}
+
 // GET /api/products -> search, filter and paginate products
 productsRouter.get("/", async (req, res) => {
-  const search = String(req.query.search ?? "").trim();
-  const brandId = req.query.brandId ? Number(req.query.brandId) : undefined;
-  const categoryId = req.query.categoryId
-    ? Number(req.query.categoryId)
-    : undefined;
-  const page = Math.max(1, Number(req.query.page) || 1);
-  const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize) || 20));
+  if (req.query.search !== undefined && typeof req.query.search !== "string") {
+    return res.status(400).json({ error: "search must be a string" });
+  }
+  const search = (req.query.search ?? "").toString().trim();
+
+  const brandId = parsePositiveIntegerQuery(req.query.brandId);
+  if (brandId === null) {
+    return res.status(400).json({ error: "brandId must be a positive integer" });
+  }
+
+  const categoryId = parsePositiveIntegerQuery(req.query.categoryId);
+  if (categoryId === null) {
+    return res
+      .status(400)
+      .json({ error: "categoryId must be a positive integer" });
+  }
+
+  const requestedPage = parsePositiveIntegerQuery(req.query.page);
+  if (requestedPage === null) {
+    return res.status(400).json({ error: "page must be a positive integer" });
+  }
+  const page = requestedPage ?? 1;
+
+  const requestedPageSize = parsePositiveIntegerQuery(req.query.pageSize);
+  if (requestedPageSize === null) {
+    return res
+      .status(400)
+      .json({ error: "pageSize must be a positive integer" });
+  }
+  const pageSize = Math.min(100, requestedPageSize ?? 20);
+
+  if (
+    req.query.includeInactive !== undefined &&
+    req.query.includeInactive !== "true" &&
+    req.query.includeInactive !== "false"
+  ) {
+    return res
+      .status(400)
+      .json({ error: "includeInactive must be true or false" });
+  }
 
   const where: Prisma.ProductWhereInput = {
     ...(req.query.includeInactive !== "true" && { isActive: true }),
-    ...(brandId && { brandId }),
-    ...(categoryId && { categoryId }),
+    ...(brandId !== undefined ? { brandId } : {}),
+    ...(categoryId !== undefined ? { categoryId } : {}),
     ...(search && {
       OR: [
         { name: { contains: search, mode: "insensitive" } },

@@ -1,5 +1,5 @@
 import express from "express";
-import { brandsRouter } from "./modules/catalogue/brands.routed.js";
+import { brandsRouter } from "./modules/catalogue/brands.routes.js";
 import { categoriesRouter } from "./modules/catalogue/categories.routes.js";
 import { productsRouter } from "./modules/catalogue/products.routes.js";
 import { godownsRouter } from "./modules/inventory/godowns.routes.js";
