@@ -3,6 +3,7 @@ import { brandsRouter } from "./modules/catalogue/brands.routed.js";
 import { categoriesRouter } from "./modules/catalogue/categories.routes.js";
 import { productsRouter } from "./modules/catalogue/products.routes.js";
 import { godownsRouter } from "./modules/inventory/godowns.routes.js";
+import { stockRouter } from "./modules/inventory/stock.routes.js";
 
 export const app = express();
 
@@ -17,3 +18,4 @@ app.use("/api/brands", brandsRouter);
 app.use("/api/categories", categoriesRouter);
 app.use("/api/products", productsRouter);
 app.use("/api/godowns", godownsRouter);
+app.use("/api/stock", stockRouter);
