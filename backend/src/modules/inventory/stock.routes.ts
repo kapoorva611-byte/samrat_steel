@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { prisma } from "../../db.js";
+import { requirePermission } from "../../middleware/auth.js";
 import { validateBody } from "../../middleware/validate.js";
 import { adjustStock, receiveStock, transferStock } from "./stock.service.js";
 import {
@@ -11,29 +12,40 @@ import {
 export const stockRouter = Router();
 
 // POST /api/stock/receipts -> record stock arriving in a godown
-stockRouter.post("/receipts", validateBody(receiptSchema), async (req, res) => {
-  const result = await receiveStock(req.body);
-  res.status(201).json(result);
-});
+stockRouter.post(
+  "/receipts",
+  requirePermission("stock.receive"),
+  validateBody(receiptSchema),
+  async (req, res) => {
+    const result = await receiveStock({ ...req.body, userId: req.user!.id });
+    res.status(201).json(result);
+  },
+);
 
 // POST /api/stock/transfers -> move stock between godowns
-stockRouter.post("/transfers", validateBody(transferSchema), async (req, res) => {
-  const result = await transferStock(req.body);
-  res.status(201).json(result);
-});
+stockRouter.post(
+  "/transfers",
+  requirePermission("stock.transfer"),
+  validateBody(transferSchema),
+  async (req, res) => {
+    const result = await transferStock({ ...req.body, userId: req.user!.id });
+    res.status(201).json(result);
+  },
+);
 
 // POST /api/stock/adjustments -> damage or count correction
 stockRouter.post(
   "/adjustments",
+  requirePermission("stock.adjust"),
   validateBody(adjustmentSchema),
   async (req, res) => {
-    const result = await adjustStock(req.body);
+    const result = await adjustStock({ ...req.body, userId: req.user!.id });
     res.status(201).json(result);
   },
 );
 
 // GET /api/stock/levels -> current stock, per variant per godown
-stockRouter.get("/levels", async (_req, res) => {
+stockRouter.get("/levels", requirePermission("stock.view"), async (_req, res) => {
   const levels = await prisma.stockLevel.findMany({
     include: {
       godown: true,
@@ -45,16 +57,24 @@ stockRouter.get("/levels", async (_req, res) => {
 });
 
 // GET /api/stock/movements -> history, newest first
-stockRouter.get("/movements", async (_req, res) => {
+stockRouter.get(
+  "/movements",
+  requirePermission("stock.view"),
+  async (_req, res) => {
   const movements = await prisma.stockMovement.findMany({
     orderBy: { createdAt: "desc" },
     take: 100,
+    include: { createdBy: { select: { id: true, name: true } } },
   });
   res.json(movements);
-});
+  },
+);
 
 // GET /api/stock/availability/:variantId -> stock of one variant in every godown
-stockRouter.get("/availability/:variantId", async (req, res) => {
+stockRouter.get(
+  "/availability/:variantId",
+  requirePermission("stock.view"),
+  async (req, res) => {
   const variantId = Number(req.params.variantId);
 
   if (!Number.isInteger(variantId)) {
@@ -97,4 +117,5 @@ stockRouter.get("/availability/:variantId", async (req, res) => {
     total,
     godowns: perGodown,
   });
-});
+  },
+);

@@ -2,6 +2,7 @@ import { Router } from "express";
 import { prisma } from "../../db.js";
 import { Prisma } from "../../generated/prisma/client.js";
 import { validateBody } from "../../middleware/validate.js";
+import { requirePermission } from "../../middleware/auth.js";
 import { productCreateSchema } from "./product.schemas.js";
 
 export const productsRouter = Router();
@@ -15,7 +16,7 @@ function parsePositiveIntegerQuery(value: unknown): number | undefined | null {
 }
 
 // GET /api/products -> search, filter and paginate products
-productsRouter.get("/", async (req, res) => {
+productsRouter.get("/", requirePermission("catalogue.view"), async (req, res) => {
   if (req.query.search !== undefined && typeof req.query.search !== "string") {
     return res.status(400).json({ error: "search must be a string" });
   }
@@ -89,8 +90,21 @@ productsRouter.get("/", async (req, res) => {
 });
 
 // POST /api/products -> create a product together with its variants
-productsRouter.post("/", validateBody(productCreateSchema), async (req, res) => {
+productsRouter.post(
+  "/",
+  requirePermission("catalogue.manage"),
+  validateBody(productCreateSchema),
+  async (req, res) => {
   const { name, description, brandId, categoryId, variants } = req.body;
+
+  if (
+    variants.some(
+      (variant: { purchasePrice?: number }) => variant.purchasePrice !== undefined,
+    ) &&
+    !req.user!.permissions.includes("costs.view")
+  ) {
+    return res.status(403).json({ error: "You do not have permission to set costs" });
+  }
 
   const product = await prisma.product.create({
     data: {
@@ -116,10 +130,11 @@ productsRouter.post("/", validateBody(productCreateSchema), async (req, res) => 
     include: { variants: true },
   });
   res.status(201).json(product);
-});
+  },
+);
 
 // PATCH /api/products/:id -> change some fields of a product
-productsRouter.patch("/:id", async (req, res) => {
+productsRouter.patch("/:id", requirePermission("catalogue.manage"), async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id)) {
     return res.status(400).json({ error: "Invalid product id" });

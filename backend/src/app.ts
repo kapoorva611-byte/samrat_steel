@@ -7,23 +7,31 @@ import { stockRouter } from "./modules/inventory/stock.routes.js";
 import { dashboardRouter } from "./modules/dashboard/dashboard.routes.js";
 import { variantsRouter } from "./modules/catalogue/variants.routes.js";
 import { errorHandler } from "./middleware/errorHandler.js";
+import cookieParser from "cookie-parser";
+import { authRouter } from "./modules/auth/auth.routes.js";
+import { requireAuth } from "./middleware/auth.js";
+import { rolesRouter, usersRouter } from "./modules/auth/users.routes.js";
 
 export const app = express();
 
 app.use(express.json());
+app.use(cookieParser());
 
 app.get("/health", (req, res) => {
   res.json({ status: "ok" });
 });
 
 
-app.use("/api/brands", brandsRouter);
-app.use("/api/categories", categoriesRouter);
-app.use("/api/products", productsRouter);
-app.use("/api/godowns", godownsRouter);
-app.use("/api/stock", stockRouter);
-app.use("/api/dashboard", dashboardRouter);
-app.use("/api/variants", variantsRouter);
+app.use("/api/auth", authRouter);
+app.use("/api/brands", requireAuth, brandsRouter);
+app.use("/api/categories", requireAuth, categoriesRouter);
+app.use("/api/products", requireAuth, productsRouter);
+app.use("/api/variants", requireAuth, variantsRouter);
+app.use("/api/godowns", requireAuth, godownsRouter);
+app.use("/api/stock", requireAuth, stockRouter);
+app.use("/api/dashboard", requireAuth, dashboardRouter);
+app.use("/api/users", requireAuth, usersRouter);
+app.use("/api/roles", requireAuth, rolesRouter);
 
 app.use((_req, res) => {
   res.status(404).json({ error: "Route not found" });

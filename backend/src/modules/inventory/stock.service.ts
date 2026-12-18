@@ -3,6 +3,7 @@ import { prisma } from "../../db.js";
 import { AppError } from "../../errors.js";
 
 type ReceiveStockInput = {
+  userId: number;
   variantId: number;
   godownId: number;
   quantity: number;
@@ -10,7 +11,7 @@ type ReceiveStockInput = {
 };
 
 export async function receiveStock(input: ReceiveStockInput) {
-  const { variantId, godownId, quantity, note } = input;
+  const { userId, variantId, godownId, quantity, note } = input;
 
   if (!Number.isInteger(variantId) || !Number.isInteger(godownId)) {
     throw new AppError("variantId and godownId must be whole numbers");
@@ -30,6 +31,7 @@ export async function receiveStock(input: ReceiveStockInput) {
       data: {
         variantId,
         godownId,
+        createdById: userId,
         quantityChange: quantity,
         reason: "RECEIPT",
         ...(note !== undefined ? { note } : {}),
@@ -41,6 +43,7 @@ export async function receiveStock(input: ReceiveStockInput) {
 }
 
 type TransferStockInput = {
+  userId: number;
   variantId: number;
   fromGodownId: number;
   toGodownId: number;
@@ -49,7 +52,7 @@ type TransferStockInput = {
 };
 
 export async function transferStock(input: TransferStockInput) {
-  const { variantId, fromGodownId, toGodownId, quantity, note } = input;
+  const { userId, variantId, fromGodownId, toGodownId, quantity, note } = input;
 
   if (
     !Number.isInteger(variantId) ||
@@ -100,6 +103,7 @@ export async function transferStock(input: TransferStockInput) {
         {
           variantId,
           godownId: fromGodownId,
+          createdById: userId,
           quantityChange: -quantity,
           reason: "TRANSFER_OUT",
           ...(note !== undefined ? { note } : {}),
@@ -109,6 +113,7 @@ export async function transferStock(input: TransferStockInput) {
         {
           variantId,
           godownId: toGodownId,
+          createdById: userId,
           quantityChange: quantity,
           reason: "TRANSFER_IN",
           ...(note !== undefined ? { note } : {}),
@@ -123,6 +128,7 @@ export async function transferStock(input: TransferStockInput) {
 }
 
 type AdjustStockInput = {
+  userId: number;
   variantId: number;
   godownId: number;
   quantityChange: number;
@@ -131,7 +137,7 @@ type AdjustStockInput = {
 };
 
 export async function adjustStock(input: AdjustStockInput) {
-  const { variantId, godownId, quantityChange, reason, note } = input;
+  const { userId, variantId, godownId, quantityChange, reason, note } = input;
 
   if (!Number.isInteger(variantId) || !Number.isInteger(godownId)) {
     throw new AppError("variantId and godownId must be whole numbers");
@@ -176,7 +182,14 @@ export async function adjustStock(input: AdjustStockInput) {
     }
 
     return tx.stockMovement.create({
-      data: { variantId, godownId, quantityChange, reason, note: note.trim() },
+      data: {
+        variantId,
+        godownId,
+        createdById: userId,
+        quantityChange,
+        reason,
+        note: note.trim(),
+      },
     });
   });
 }

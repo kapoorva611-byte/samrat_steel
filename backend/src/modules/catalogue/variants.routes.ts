@@ -1,12 +1,13 @@
 import { Router } from "express";
 import { prisma } from "../../db.js";
+import { requirePermission } from "../../middleware/auth.js";
 
 export const variantsRouter = Router();
 
 const PRICE_PATTERN = /^\d+(\.\d{1,2})?$/;
 
 // PATCH /api/variants/:id
-variantsRouter.patch("/:id", async (req, res) => {
+variantsRouter.patch("/:id", requirePermission("catalogue.manage"), async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id)) {
     return res.status(400).json({ error: "Invalid variant id" });

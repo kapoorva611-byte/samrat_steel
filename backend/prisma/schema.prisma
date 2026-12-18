@@ -125,12 +125,41 @@ model StockMovement {
   note           String?
   referenceType  String?
   referenceId    String?
+  createdById    Int?
   createdAt      DateTime            @default(now())
 
-  variant ProductVariant @relation(fields: [variantId], references: [id])
-  godown  Godown         @relation(fields: [godownId], references: [id])
+  variant   ProductVariant @relation(fields: [variantId], references: [id])
+  godown    Godown         @relation(fields: [godownId], references: [id])
+  createdBy User?          @relation(fields: [createdById], references: [id])
 
   @@index([variantId, godownId])
   @@index([createdAt])
+  @@index([createdById])
   @@map("stock_movements")
+}
+
+model Role {
+  id          Int      @id @default(autoincrement())
+  name        String   @unique
+  permissions String[]
+  users       User[]
+
+  @@map("roles")
+}
+
+model User {
+  id           Int      @id @default(autoincrement())
+  name         String
+  email        String   @unique
+  passwordHash String
+  roleId       Int
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  role           Role            @relation(fields: [roleId], references: [id])
+  stockMovements StockMovement[]
+
+  @@index([roleId])
+  @@map("users")
 }

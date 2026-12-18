@@ -1,10 +1,11 @@
 import { Router } from "express";
 import { prisma } from "../../db.js";
+import { requirePermission } from "../../middleware/auth.js";
 
 export const dashboardRouter = Router();
 
 // GET /api/dashboard/summary
-dashboardRouter.get("/summary", async (_req, res) => {
+dashboardRouter.get("/summary", requirePermission("dashboard.view"), async (_req, res) => {
   const [
     productCount,
     variantCount,
@@ -29,7 +30,11 @@ dashboardRouter.get("/summary", async (_req, res) => {
     prisma.stockMovement.findMany({
       orderBy: { createdAt: "desc" },
       take: 10,
-      include: { godown: true, variant: { include: { product: true } } },
+      include: {
+        godown: true,
+        createdBy: { select: { id: true, name: true } },
+        variant: { include: { product: true } },
+      },
     }),
   ]);
 
@@ -76,6 +81,7 @@ dashboardRouter.get("/summary", async (_req, res) => {
       product: movement.variant.product.name,
       sku: movement.variant.sku,
       note: movement.note,
+      createdBy: movement.createdBy,
     })),
   });
 });
