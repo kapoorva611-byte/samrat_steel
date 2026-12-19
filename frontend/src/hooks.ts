@@ -10,3 +10,4 @@ export const useBrands = () =>
 
 export const useCategories = () =>
   useQuery({ queryKey: ["categories"], queryFn: () => api<Category[]>("/categories") });
+

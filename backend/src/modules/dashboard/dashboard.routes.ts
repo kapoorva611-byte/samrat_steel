@@ -12,6 +12,8 @@ dashboardRouter.get("/summary", requirePermission("dashboard.view"), async (_req
     godowns,
     unitsByGodown,
     totalsByVariant,
+    categories,
+    variantsForCategories,
     watchedVariants,
     recentMovements,
   ] = await Promise.all([
@@ -23,6 +25,14 @@ dashboardRouter.get("/summary", requirePermission("dashboard.view"), async (_req
     }),
     prisma.stockLevel.groupBy({ by: ["godownId"], _sum: { quantity: true } }),
     prisma.stockLevel.groupBy({ by: ["variantId"], _sum: { quantity: true } }),
+    prisma.category.findMany({
+      orderBy: { name: "asc" },
+      select: { id: true, name: true },
+    }),
+    prisma.productVariant.findMany({
+      where: { isActive: true, product: { isActive: true } },
+      select: { id: true, product: { select: { categoryId: true } } },
+    }),
     prisma.productVariant.findMany({
       where: { isActive: true, reorderLevel: { gt: 0 } },
       include: { product: true },
@@ -51,6 +61,24 @@ dashboardRouter.get("/summary", requirePermission("dashboard.view"), async (_req
     0,
   );
 
+  const unitsByVariantId = new Map(
+    totalsByVariant.map((total) => [total.variantId, total._sum.quantity ?? 0]),
+  );
+  const unitsByCategoryId = new Map(categories.map((category) => [category.id, 0]));
+  for (const variant of variantsForCategories) {
+    const categoryId = variant.product.categoryId;
+    unitsByCategoryId.set(
+      categoryId,
+      (unitsByCategoryId.get(categoryId) ?? 0) +
+        (unitsByVariantId.get(variant.id) ?? 0),
+    );
+  }
+  const stockByCategory = categories.map((category) => ({
+    categoryId: category.id,
+    category: category.name,
+    units: unitsByCategoryId.get(category.id) ?? 0,
+  }));
+
   const lowStock = watchedVariants
     .map((variant) => ({
       variantId: variant.id,
@@ -71,6 +99,7 @@ dashboardRouter.get("/summary", requirePermission("dashboard.view"), async (_req
     variantCount,
     totalUnits,
     stockByGodown,
+    stockByCategory,
     lowStock,
     recentMovements: recentMovements.map((movement) => ({
       id: movement.id,

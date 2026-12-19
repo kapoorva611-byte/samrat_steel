@@ -49,6 +49,7 @@ export type Summary = {
   variantCount: number;
   totalUnits: number;
   stockByGodown: { godownId: number; godown: string; units: number }[];
+  stockByCategory: { categoryId: number; category: string; units: number }[];
   lowStock: {
     variantId: number;
     sku: string;
@@ -80,4 +81,25 @@ export type StaffUser = {
   mustChangePassword: boolean;
   createdAt: string;
   role: { id: number; name: string };
+};
+
+export type StockSummary = {
+  totalUnits: number;
+  productCount: number;
+  variantCount: number;
+  items: {
+    productId: number;
+    name: string;
+    brand: string;
+    category: string;
+    totalUnits: number;
+    variants: {
+      variantId: number;
+      sku: string;
+      colour: string | null;
+      size: string | null;
+      totalUnits: number;
+      godowns: { godownId: number; godown: string; quantity: number }[];
+    }[];
+  }[];
 };

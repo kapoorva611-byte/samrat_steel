@@ -9,7 +9,7 @@ const sections: { title: string; items: NavItem[] }[] = [
   { title: "Overview", items: [{ to: "/", label: "Dashboard", icon: LayoutDashboard, any: [] }] },
   { title: "Catalogue", items: [{ to: "/products", label: "Products", icon: Package, any: ["catalogue.view"] }] },
   { title: "Inventory", items: [
-    { to: "/stock", label: "Stock by godown", icon: Warehouse, any: ["stock.view"] },
+    { to: "/stock", label: "Stock overview", icon: Warehouse, any: ["stock.view"] },
     { to: "/stock/actions", label: "Receive and transfer", icon: ArrowLeftRight, any: ["stock.receive", "stock.transfer", "stock.adjust"] },
     { to: "/movements", label: "Movement history", icon: History, any: ["stock.view"] },
   ] },

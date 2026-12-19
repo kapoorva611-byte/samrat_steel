@@ -123,3 +123,106 @@ stockRouter.get(
   });
   },
 );
+
+// GET /api/stock/summary -> stock grouped by product model, with filters
+stockRouter.get("/summary", requirePermission("stock.view"), async (req, res) => {
+  const toId = (value: unknown): number | undefined | null => {
+    if (value === undefined || value === "") return undefined;
+    if (typeof value !== "string" || !/^[1-9]\d*$/.test(value)) return null;
+    const id = Number(value);
+    return Number.isSafeInteger(id) ? id : null;
+  };
+
+  const categoryId = toId(req.query.categoryId);
+  const brandId = toId(req.query.brandId);
+  const godownId = toId(req.query.godownId);
+  if (categoryId === null || brandId === null || godownId === null) {
+    return res.status(400).json({ error: "Filters must be positive whole numbers" });
+  }
+  if (
+    req.query.inStockOnly !== undefined &&
+    req.query.inStockOnly !== "true" &&
+    req.query.inStockOnly !== "false"
+  ) {
+    return res.status(400).json({ error: "inStockOnly must be true or false" });
+  }
+  if (req.query.search !== undefined && typeof req.query.search !== "string") {
+    return res.status(400).json({ error: "search must be a string" });
+  }
+
+  const search = (req.query.search ?? "").trim();
+  const inStockOnly = req.query.inStockOnly === "true";
+  const categoryFilterId = categoryId ?? undefined;
+  const brandFilterId = brandId ?? undefined;
+  const godownFilterId = godownId ?? undefined;
+
+  const products = await prisma.product.findMany({
+    where: {
+      isActive: true,
+      ...(categoryFilterId !== undefined ? { categoryId: categoryFilterId } : {}),
+      ...(brandFilterId !== undefined ? { brandId: brandFilterId } : {}),
+      ...(search && {
+        OR: [
+          { name: { contains: search, mode: "insensitive" } },
+          { brand: { name: { contains: search, mode: "insensitive" } } },
+          {
+            variants: {
+              some: { sku: { contains: search, mode: "insensitive" } },
+            },
+          },
+        ],
+      }),
+    },
+    orderBy: { name: "asc" },
+    include: {
+      brand: true,
+      category: true,
+      variants: {
+        where: { isActive: true },
+        orderBy: { id: "asc" },
+        include: {
+          stockLevels: {
+            ...(godownFilterId !== undefined
+              ? { where: { godownId: godownFilterId } }
+              : {}),
+            include: { godown: true },
+          },
+        },
+      },
+    },
+  });
+
+  const items = products.map((product) => {
+    const variants = product.variants.map((variant) => ({
+      variantId: variant.id,
+      sku: variant.sku,
+      colour: variant.colour,
+      size: variant.size,
+      totalUnits: variant.stockLevels.reduce((sum, level) => sum + level.quantity, 0),
+      godowns: variant.stockLevels
+        .filter((level) => level.quantity > 0)
+        .map((level) => ({
+          godownId: level.godownId,
+          godown: level.godown.name,
+          quantity: level.quantity,
+        })),
+    }));
+
+    return {
+      productId: product.id,
+      name: product.name,
+      brand: product.brand.name,
+      category: product.category.name,
+      totalUnits: variants.reduce((sum, variant) => sum + variant.totalUnits, 0),
+      variants,
+    };
+  });
+
+  const visible = inStockOnly ? items.filter((item) => item.totalUnits > 0) : items;
+  res.json({
+    totalUnits: visible.reduce((sum, item) => sum + item.totalUnits, 0),
+    productCount: visible.length,
+    variantCount: visible.reduce((sum, item) => sum + item.variants.length, 0),
+    items: visible,
+  });
+});
