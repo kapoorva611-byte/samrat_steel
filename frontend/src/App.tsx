@@ -12,6 +12,7 @@ import Layout from "./components/Layout";
 import ProductEditPage from "./pages/ProductEditPage";
 import StaffPage from "./pages/StaffPage";
 import AccountPage from "./pages/AccountPage";
+import GodownsPage from "./pages/GodownsPage";
 
 export default function App() {
   return (
@@ -32,6 +33,9 @@ export default function App() {
             <Route path="/movements" element={<MovementsPage />} />
           </Route>
           <Route path="/stock/actions" element={<StockActionsPage />} />
+          <Route element={<RequirePermission permission="godowns.manage" />}>
+            <Route path="/godowns" element={<GodownsPage />} />
+          </Route>
           <Route path="/account" element={<AccountPage />} />
           <Route element={<RequirePermission permission="users.manage" />}>
             <Route path="/staff" element={<StaffPage />} />

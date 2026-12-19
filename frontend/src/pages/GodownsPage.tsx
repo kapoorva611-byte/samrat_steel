@@ -1,0 +1,100 @@
+import { useState, type FormEvent } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api } from "../api";
+import type { Godown } from "../types";
+import Modal, { ConfirmDialog } from "../components/Modal";
+import {
+  Badge,
+  Card,
+  EmptyState,
+  ErrorText,
+  Field,
+  Loading,
+  PageHeader,
+  inputClass,
+  primaryBtn,
+  secondaryBtn,
+} from "../components/ui";
+
+type GodownRow = Godown & { units: number; variantCount: number };
+
+function EditDialog({ godown, onClose }: { godown: GodownRow; onClose: () => void }) {
+  const queryClient = useQueryClient();
+  const [name, setName] = useState(godown.name);
+  const [address, setAddress] = useState(godown.address ?? "");
+  const mutation = useMutation({
+    mutationFn: () => api(`/godowns/${godown.id}`, { method: "PATCH", body: { name: name.trim(), address: address.trim() } }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["godowns-overview"] });
+      queryClient.invalidateQueries({ queryKey: ["godowns"] });
+      onClose();
+    },
+  });
+  function submit(event: FormEvent) { event.preventDefault(); mutation.mutate(); }
+  return <Modal open onClose={onClose} title="Edit godown">
+    <form onSubmit={submit} className="space-y-4">
+      <Field label="Name"><input required value={name} onChange={(event) => setName(event.target.value)} className={inputClass}/></Field>
+      <Field label="Address or note (optional)"><input value={address} onChange={(event) => setAddress(event.target.value)} className={inputClass}/></Field>
+      <ErrorText error={mutation.error}/>
+      <div className="flex justify-end gap-3 pt-2"><button type="button" onClick={onClose} className={secondaryBtn}>Cancel</button><button type="submit" disabled={mutation.isPending} className={primaryBtn}>{mutation.isPending ? "Saving..." : "Save"}</button></div>
+    </form>
+  </Modal>;
+}
+
+export default function GodownsPage() {
+  const queryClient = useQueryClient();
+  const { data, isLoading, error } = useQuery({
+    queryKey: ["godowns-overview"],
+    queryFn: () => api<GodownRow[]>("/godowns/overview"),
+  });
+  const [name, setName] = useState("");
+  const [address, setAddress] = useState("");
+  const [editing, setEditing] = useState<GodownRow | null>(null);
+  const [removing, setRemoving] = useState<GodownRow | null>(null);
+  const refresh = () => {
+    queryClient.invalidateQueries({ queryKey: ["godowns-overview"] });
+    queryClient.invalidateQueries({ queryKey: ["godowns"] });
+  };
+  const create = useMutation({
+    mutationFn: () => api("/godowns", { method: "POST", body: { name: name.trim(), address: address.trim() || undefined } }),
+    onSuccess: () => { setName(""); setAddress(""); refresh(); },
+  });
+  const toggle = useMutation({
+    mutationFn: (godown: GodownRow) => api(`/godowns/${godown.id}`, { method: "PATCH", body: { isActive: !godown.isActive } }),
+    onSuccess: refresh,
+  });
+  const remove = useMutation({
+    mutationFn: (godown: GodownRow) => api(`/godowns/${godown.id}`, { method: "DELETE" }),
+    onSuccess: refresh,
+    onSettled: () => setRemoving(null),
+  });
+  function submit(event: FormEvent) { event.preventDefault(); create.mutate(); }
+
+  return <div className="max-w-4xl space-y-6">
+    <PageHeader title="Godowns" subtitle="The places where stock is kept. Start with one and add more later."/>
+    <Card><h2 className="mb-3 font-semibold text-gray-900">Add a godown</h2>
+      <form onSubmit={submit} className="grid gap-4 sm:grid-cols-3">
+        <Field label="Name"><input required value={name} onChange={(event) => setName(event.target.value)} placeholder="For example: Main Godown" className={inputClass}/></Field>
+        <Field label="Address or note (optional)"><input value={address} onChange={(event) => setAddress(event.target.value)} className={inputClass}/></Field>
+        <div className="flex items-end"><button type="submit" disabled={create.isPending} className={primaryBtn}>{create.isPending ? "Adding..." : "Add godown"}</button></div>
+      </form>
+      <ErrorText error={create.error}/>
+    </Card>
+    <Card>
+      {isLoading && <Loading/>}
+      <ErrorText error={error ?? toggle.error ?? remove.error}/>
+      {data && data.length === 0 ? <EmptyState title="No godowns yet" hint="Add your first one above, for example Main Godown."/> : (
+        <div className="overflow-x-auto"><table className="w-full text-sm"><thead className="text-left text-gray-500"><tr><th>Godown</th><th className="text-right">Units</th><th className="text-right">Variants stocked</th><th className="pl-6">Status</th><th>Actions</th></tr></thead><tbody>
+          {data?.map((godown) => <tr key={godown.id} className="border-t border-gray-100">
+            <td className="py-3 pr-4"><p className={`font-medium ${godown.isActive ? "text-gray-900" : "text-gray-400"}`}>{godown.name}</p>{godown.address && <p className="text-xs text-gray-500">{godown.address}</p>}</td>
+            <td className="py-3 text-right">{godown.units.toLocaleString("en-IN")}</td><td className="py-3 text-right">{godown.variantCount}</td>
+            <td className="py-3 pl-6">{godown.isActive ? <Badge tone="green">Active</Badge> : <Badge>Inactive</Badge>}</td>
+            <td className="py-3"><div className="flex flex-wrap gap-x-4 gap-y-1"><button onClick={() => setEditing(godown)} className="text-green-700 hover:underline">Edit</button><button onClick={() => toggle.mutate(godown)} className={godown.isActive ? "text-red-600 hover:underline" : "text-green-700 hover:underline"}>{godown.isActive ? "Deactivate" : "Reactivate"}</button><button onClick={() => setRemoving(godown)} className="text-red-600 hover:underline">Delete</button></div></td>
+          </tr>)}
+        </tbody></table></div>
+      )}
+    </Card>
+    {editing && <EditDialog key={editing.id} godown={editing} onClose={() => setEditing(null)}/>}
+    <ConfirmDialog open={removing !== null} title={`Delete ${removing?.name ?? "godown"}?`} message="This only works for a godown that has never held stock. Otherwise, deactivate it." confirmLabel="Delete" danger onConfirm={() => { if (removing) remove.mutate(removing); }} onCancel={() => setRemoving(null)}/>
+  </div>;
+}

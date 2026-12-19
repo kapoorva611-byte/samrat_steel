@@ -1,11 +1,67 @@
 import { Router } from "express";
 import { prisma } from "../../db.js";
 import { Prisma } from "../../generated/prisma/client.js";
+import { AppError } from "../../errors.js";
 import { validateBody } from "../../middleware/validate.js";
 import { requirePermission } from "../../middleware/auth.js";
-import { productCreateSchema } from "./product.schemas.js";
+import { addVariantsSchema, createProductSchema } from "./product.schemas.js";
 
 export const productsRouter = Router();
+
+type VariantInput = {
+  sku?: string;
+  colour?: string;
+  size?: string;
+  listPrice?: string;
+  purchasePrice?: string;
+  reorderLevel?: number;
+};
+
+const optionKey = (variant: { colour?: string | null; size?: string | null }) =>
+  `${(variant.colour ?? "").trim().toLowerCase()}|${(variant.size ?? "").trim().toLowerCase()}`;
+
+function assertDistinctOptions(
+  incoming: VariantInput[],
+  existing: { colour: string | null; size: string | null }[] = [],
+) {
+  const seen = new Set(existing.map(optionKey));
+  for (const variant of incoming) {
+    const key = optionKey(variant);
+    if (seen.has(key)) {
+      throw new AppError(
+        `Two variants would have the same colour and size (${variant.colour ?? "no colour"}, ${variant.size ?? "no size"})`,
+      );
+    }
+    seen.add(key);
+  }
+}
+
+async function assertSkusFree(incoming: VariantInput[]) {
+  const skus = incoming
+    .map((variant) => variant.sku)
+    .filter((sku): sku is string => Boolean(sku));
+  if (new Set(skus.map((sku) => sku.toLowerCase())).size !== skus.length) {
+    throw new AppError("The same SKU is used twice in this request");
+  }
+  if (skus.length === 0) return;
+
+  const taken = await prisma.productVariant.findFirst({
+    where: {
+      OR: skus.map((sku) => ({ sku: { equals: sku, mode: "insensitive" } })),
+    },
+    select: { sku: true },
+  });
+  if (taken) throw new AppError(`SKU ${taken.sku} is already used`, 409);
+}
+
+function assertCanEnterCosts(permissions: string[], incoming: VariantInput[]) {
+  if (
+    incoming.some((variant) => variant.purchasePrice !== undefined) &&
+    !permissions.includes("costs.view")
+  ) {
+    throw new AppError("You are not allowed to enter purchase prices", 403);
+  }
+}
 
 function parsePositiveIntegerQuery(value: unknown): number | undefined | null {
   if (value === undefined) return undefined;
@@ -110,47 +166,134 @@ productsRouter.get("/:id", requirePermission("catalogue.view"), async (req, res)
   res.json(product);
 });
 
-// POST /api/products -> create a product together with its variants
+// POST /api/products -> create product and variants together
 productsRouter.post(
   "/",
   requirePermission("catalogue.manage"),
-  validateBody(productCreateSchema),
+  validateBody(createProductSchema),
   async (req, res) => {
-  const { name, description, brandId, categoryId, variants } = req.body;
+    const { name, description, brandId, categoryId, variants } = req.body as {
+      name: string;
+      description?: string;
+      brandId: number;
+      categoryId: number;
+      variants: VariantInput[];
+    };
 
-  if (
-    variants.some(
-      (variant: { purchasePrice?: number }) => variant.purchasePrice !== undefined,
-    ) &&
-    !req.user!.permissions.includes("costs.view")
-  ) {
-    return res.status(403).json({ error: "You do not have permission to set costs" });
-  }
+    assertCanEnterCosts(req.user!.permissions, variants);
+    assertDistinctOptions(variants);
+    await assertSkusFree(variants);
 
-  const product = await prisma.product.create({
-    data: {
-      name,
-      brandId,
-      categoryId,
-      ...(description !== undefined ? { description } : {}),
-      variants: {
-        create: variants.map((variant: (typeof variants)[number]) => ({
-          sku: variant.sku,
-          listPrice: variant.listPrice,
-          ...(variant.colour !== undefined ? { colour: variant.colour } : {}),
-          ...(variant.size !== undefined ? { size: variant.size } : {}),
-          ...(variant.reorderLevel !== undefined
-            ? { reorderLevel: variant.reorderLevel }
-            : {}),
-          ...(variant.purchasePrice !== undefined
-            ? { cost: { create: { purchasePrice: variant.purchasePrice } } }
-            : {}),
-        })),
+    const duplicate = await prisma.product.findFirst({
+      where: {
+        brandId,
+        categoryId,
+        name: { equals: name, mode: "insensitive" },
       },
-    },
-    include: { variants: true },
-  });
-  res.status(201).json(product);
+      select: { id: true },
+    });
+    if (duplicate) {
+      throw new AppError(
+        "This brand already has a product with this name in this category. Find it in Products and add variants to it instead.",
+        409,
+      );
+    }
+
+    const created = await prisma.$transaction(async (tx) => {
+      const product = await tx.product.create({
+        data: {
+          name,
+          brandId,
+          categoryId,
+          ...(description !== undefined ? { description } : {}),
+        },
+      });
+
+      for (const [index, variant] of variants.entries()) {
+        await tx.productVariant.create({
+          data: {
+            productId: product.id,
+            sku: variant.sku ?? `SS-${product.id}-${index + 1}`,
+            ...(variant.colour !== undefined ? { colour: variant.colour } : {}),
+            ...(variant.size !== undefined ? { size: variant.size } : {}),
+            listPrice: variant.listPrice ?? null,
+            ...(variant.reorderLevel !== undefined
+              ? { reorderLevel: variant.reorderLevel }
+              : {}),
+            ...(variant.purchasePrice !== undefined
+              ? { cost: { create: { purchasePrice: variant.purchasePrice } } }
+              : {}),
+          },
+        });
+      }
+
+      return tx.product.findUniqueOrThrow({
+        where: { id: product.id },
+        include: {
+          brand: true,
+          category: true,
+          variants: { orderBy: { id: "asc" } },
+        },
+      });
+    });
+
+    res.status(201).json(created);
+  },
+);
+
+// POST /api/products/:id/variants -> add variants to an existing product
+productsRouter.post(
+  "/:id/variants",
+  requirePermission("catalogue.manage"),
+  validateBody(addVariantsSchema),
+  async (req, res) => {
+    const productId = Number(req.params.id);
+    if (!Number.isSafeInteger(productId) || productId <= 0) {
+      throw new AppError("Invalid product id");
+    }
+
+    const { variants } = req.body as { variants: VariantInput[] };
+    assertCanEnterCosts(req.user!.permissions, variants);
+
+    const product = await prisma.product.findUnique({
+      where: { id: productId },
+      include: { variants: true },
+    });
+    if (!product) throw new AppError("Product not found", 404);
+
+    assertDistinctOptions(variants, product.variants);
+    await assertSkusFree(variants);
+    const start = product.variants.length;
+
+    await prisma.$transaction(async (tx) => {
+      for (const [index, variant] of variants.entries()) {
+        await tx.productVariant.create({
+          data: {
+            productId,
+            sku: variant.sku ?? `SS-${productId}-${start + index + 1}`,
+            ...(variant.colour !== undefined ? { colour: variant.colour } : {}),
+            ...(variant.size !== undefined ? { size: variant.size } : {}),
+            listPrice: variant.listPrice ?? null,
+            ...(variant.reorderLevel !== undefined
+              ? { reorderLevel: variant.reorderLevel }
+              : {}),
+            ...(variant.purchasePrice !== undefined
+              ? { cost: { create: { purchasePrice: variant.purchasePrice } } }
+              : {}),
+          },
+        });
+      }
+    });
+
+    const updated = await prisma.product.findUniqueOrThrow({
+      where: { id: productId },
+      include: {
+        brand: true,
+        category: true,
+        variants: { orderBy: { id: "asc" } },
+      },
+    });
+    res.status(201).json(updated);
   },
 );
 

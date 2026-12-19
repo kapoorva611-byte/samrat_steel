@@ -8,6 +8,7 @@ export const PERMISSIONS = [
   "costs.view",
   "dashboard.view",
   "users.manage",
+  "godowns.manage",
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];

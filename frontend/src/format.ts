@@ -7,7 +7,8 @@ export function formatDate(iso: string) {
 }
 
 // For display only. Never do money maths with this.
-export function formatMoney(value: string) {
+export function formatMoney(value: string | null) {
+  if (value === null) return "Price not set";
   return "₹" + Number(value).toLocaleString("en-IN", { minimumFractionDigits: 2 });
 }
 

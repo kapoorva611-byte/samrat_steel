@@ -55,7 +55,7 @@ model ProductVariant {
   sku          String   @unique
   colour       String?
   size         String?
-  listPrice    Decimal  @db.Decimal(12, 2)
+  listPrice    Decimal? @db.Decimal(12, 2)
   reorderLevel Int      @default(0)
   isActive     Boolean  @default(true)
   createdAt    DateTime @default(now())

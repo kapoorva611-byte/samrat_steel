@@ -8,7 +8,7 @@ export type Variant = {
   sku: string;
   colour: string | null;
   size: string | null;
-  listPrice: string;
+  listPrice: string | null;
   reorderLevel: number;
   isActive: boolean;
 };
