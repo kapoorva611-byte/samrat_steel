@@ -27,6 +27,10 @@ export default function ProductsPage() {
       }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["products"] }),
   });
+  const remove = useMutation({
+    mutationFn: (id: number) => api(`/products/${id}`, { method: "DELETE" }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["products"] }),
+  });
 
   const params = new URLSearchParams({ page: String(page), pageSize: "20" });
   if (search.trim()) params.set("search", search.trim());
@@ -65,7 +69,7 @@ export default function ProductsPage() {
       </Card>
       {isLoading && <Loading/>}
       <ErrorText error={error}/>
-      <ErrorText error={toggle.error}/>
+      <ErrorText error={toggle.error ?? remove.error}/>
       {data && (
         <Card>
           <div className="overflow-x-auto">
@@ -86,6 +90,11 @@ export default function ProductsPage() {
                             toggle.mutate({ id: product.id, isActive: !product.isActive });
                           }
                         }}>{product.isActive ? "Deactivate" : "Reactivate"}</button>
+                        <button className="text-red-600 hover:underline" onClick={() => {
+                          if (window.confirm(`Permanently delete "${product.name}"? This cannot be undone.`)) {
+                            remove.mutate(product.id);
+                          }
+                        }}>Delete</button>
                       </div>}
                       {!product.isActive && <span className="mt-1 block text-xs text-gray-400">Deactivated</span>}
                     </td>

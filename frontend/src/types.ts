@@ -77,6 +77,7 @@ export type StaffUser = {
   name: string;
   email: string;
   isActive: boolean;
+  mustChangePassword: boolean;
   createdAt: string;
   role: { id: number; name: string };
 };

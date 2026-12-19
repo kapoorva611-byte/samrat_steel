@@ -4,7 +4,7 @@ import { z } from "zod";
 import { prisma } from "../../db.js";
 import { signToken } from "../../auth/jwt.js";
 import { validateBody } from "../../middleware/validate.js";
-import { requireAuth } from "../../middleware/auth.js";
+import { requireAuthAllowingPasswordChange } from "../../middleware/auth.js";
 
 export const authRouter = Router();
 
@@ -47,28 +47,37 @@ authRouter.post("/logout", (_req, res) => {
   res.json({ ok: true });
 });
 
-authRouter.get("/me", requireAuth, (req, res) => {
+authRouter.get("/me", requireAuthAllowingPasswordChange, (req, res) => {
   res.json(req.user);
 });
 
 authRouter.post(
   "/change-password",
-  requireAuth,
+  requireAuthAllowingPasswordChange,
   validateBody(changePasswordSchema),
   async (req, res) => {
     const { currentPassword, newPassword } = req.body;
 
+    if (currentPassword === newPassword) {
+      return res
+        .status(400)
+        .json({ error: "The new password must be different from the current one" });
+    }
+
     const user = await prisma.user.findUnique({ where: { id: req.user!.id } });
-    const passwordOk =
+    const ok =
       user && (await bcrypt.compare(currentPassword, user.passwordHash));
 
-    if (!user || !passwordOk) {
+    if (!user || !ok) {
       return res.status(401).json({ error: "Current password is incorrect" });
     }
 
     await prisma.user.update({
       where: { id: user.id },
-      data: { passwordHash: await bcrypt.hash(newPassword, 12) },
+      data: {
+        passwordHash: await bcrypt.hash(newPassword, 12),
+        mustChangePassword: false,
+      },
     });
 
     res.json({ ok: true });

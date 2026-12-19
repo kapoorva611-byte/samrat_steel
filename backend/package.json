@@ -9,7 +9,9 @@
     "test:watch": "vitest",
     "db:test:migrate": "dotenv -e .env.test -- node src/scripts/assert-test-db.mjs && dotenv -e .env.test -- prisma migrate deploy",
     "dev": "tsx watch src/server.ts",
-    "seed": "tsx src/scripts/seed.ts"
+    "seed": "tsx src/scripts/seed.ts",
+    "demo:reset": "tsx src/scripts/resetDemo.ts",
+    "reset-password": "tsx src/scripts/resetPassword.ts"
   },
   "keywords": [],
   "author": "",

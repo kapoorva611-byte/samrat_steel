@@ -14,6 +14,7 @@ const userSelect = {
   name: true,
   email: true,
   isActive: true,
+  mustChangePassword: true,
   createdAt: true,
   role: { select: { id: true, name: true } },
 } as const;
@@ -34,6 +35,10 @@ const updateUserSchema = z
     message: "At least one field is required",
   });
 
+const resetPasswordSchema = z.object({
+  password: z.string().min(10, "Password must be at least 10 characters"),
+});
+
 usersRouter.get("/", requirePermission("users.manage"), async (_req, res) => {
   const users = await prisma.user.findMany({
     select: userSelect,
@@ -50,10 +55,33 @@ usersRouter.post(
     const { name, email, password, roleId } = req.body;
     const passwordHash = await bcrypt.hash(password, 12);
     const user = await prisma.user.create({
-      data: { name, email, passwordHash, roleId },
+      data: { name, email, passwordHash, roleId, mustChangePassword: true },
       select: userSelect,
     });
     res.status(201).json(user);
+  },
+);
+
+usersRouter.post(
+  "/:id/reset-password",
+  requirePermission("users.manage"),
+  validateBody(resetPasswordSchema),
+  async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) throw new AppError("Invalid user id");
+    if (id === req.user!.id) {
+      throw new AppError("Use Change password for your own account", 409);
+    }
+
+    await prisma.user.update({
+      where: { id },
+      data: {
+        passwordHash: await bcrypt.hash(req.body.password, 12),
+        mustChangePassword: true,
+      },
+    });
+
+    res.json({ ok: true });
   },
 );
 

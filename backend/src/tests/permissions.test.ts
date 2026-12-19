@@ -44,4 +44,32 @@ describe("access control", () => {
       .expect(403);
     await agent.get("/api/users").expect(403);
   });
+
+  it("blocks everything except a password change while one is pending", async () => {
+    await prisma.user.update({
+      where: { email: "staff@example.com" },
+      data: { mustChangePassword: true },
+    });
+
+    const agent = request.agent(app);
+    await agent
+      .post("/api/auth/login")
+      .send({ email: "staff@example.com", password: "staff-password-123" })
+      .expect(200);
+
+    await agent.get("/api/stock/levels").expect(403);
+
+    const me = await agent.get("/api/auth/me").expect(200);
+    expect(me.body.mustChangePassword).toBe(true);
+
+    await agent
+      .post("/api/auth/change-password")
+      .send({
+        currentPassword: "staff-password-123",
+        newPassword: "a-brand-new-password",
+      })
+      .expect(200);
+
+    await agent.get("/api/stock/levels").expect(200);
+  });
 });

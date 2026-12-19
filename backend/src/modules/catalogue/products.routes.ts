@@ -208,3 +208,42 @@ productsRouter.patch("/:id", requirePermission("catalogue.manage"), async (req, 
     throw err;
   }
 });
+
+// DELETE /api/products/:id -> only for products that were never used
+productsRouter.delete(
+  "/:id",
+  requirePermission("catalogue.manage"),
+  async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) {
+      return res.status(400).json({ error: "Invalid product id" });
+    }
+
+    const product = await prisma.product.findUnique({
+      where: { id },
+      select: { id: true },
+    });
+    if (!product) {
+      return res.status(404).json({ error: "Product not found" });
+    }
+
+    const history = await prisma.stockMovement.count({
+      where: { variant: { productId: id } },
+    });
+    if (history > 0) {
+      return res.status(409).json({
+        error:
+          "This product has stock history, so it cannot be deleted. Deactivate it instead.",
+      });
+    }
+
+    await prisma.$transaction([
+      prisma.stockLevel.deleteMany({ where: { variant: { productId: id } } }),
+      prisma.variantCost.deleteMany({ where: { variant: { productId: id } } }),
+      prisma.productVariant.deleteMany({ where: { productId: id } }),
+      prisma.product.delete({ where: { id } }),
+    ]);
+
+    res.status(204).send();
+  },
+);

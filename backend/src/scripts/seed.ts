@@ -28,6 +28,20 @@ async function main() {
     },
   });
 
+  await prisma.role.upsert({
+    where: { name: "Godown Manager" },
+    update: {},
+    create: {
+      name: "Godown Manager",
+      permissions: [
+        "catalogue.view",
+        "stock.view",
+        "stock.receive",
+        "stock.transfer",
+      ],
+    },
+  });
+
   const passwordHash = await bcrypt.hash(password, 12);
 
   await prisma.user.upsert({
