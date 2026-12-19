@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { createInterface } from "node:readline/promises";
 import { prisma } from "../db.js";
+import { removeImage } from "../storage/imageStorage.js";
 
 async function main() {
   if (process.env.NODE_ENV === "production") {
@@ -26,8 +27,8 @@ async function main() {
   console.log(`Database: ${dbName}`);
   console.log(
     everything
-      ? "This deletes ALL products, variants, costs, stock, movements, brands, categories and godowns."
-      : "This deletes all products, variants, costs, stock levels and movements.",
+      ? "This deletes ALL products, variants, photos, costs, stock, movements, brands, categories and godowns."
+      : "This deletes all products, variants, photos, costs, stock levels and movements.",
   );
   console.log("Users and roles are kept.");
 
@@ -47,16 +48,20 @@ async function main() {
   const tables = [
     "stock_movements",
     "stock_levels",
+    "product_images",
     "variant_costs",
     "product_variants",
     "products",
     ...(everything ? ["brands", "categories", "godowns"] : []),
   ];
 
+  const photos = await prisma.productImage.findMany({ select: { fileKey: true } });
+
   // These identifiers are fixed strings; no user input enters the SQL statement.
   await prisma.$executeRawUnsafe(
     `TRUNCATE TABLE ${tables.map((table) => `"${table}"`).join(", ")} RESTART IDENTITY CASCADE`,
   );
+  await Promise.all(photos.map((photo) => removeImage(photo.fileKey)));
   console.log("Done.");
 }
 

@@ -2,6 +2,8 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api";
+import Thumb from "../components/Thumb";
+import { pickImageId } from "../images";
 import { useAuth } from "../auth";
 import { useBrands, useCategories } from "../hooks";
 import { formatMoney, variantLabel } from "../format";
@@ -74,10 +76,11 @@ export default function ProductsPage() {
         <Card>
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
-              <thead className="text-left text-gray-500"><tr><th className="pb-2">Product</th><th className="pb-2">Brand</th><th className="pb-2">Category</th><th className="pb-2">Variants</th><th className="pb-2">Actions</th></tr></thead>
+              <thead className="text-left text-gray-500"><tr><th className="w-14 pb-2"></th><th className="pb-2">Product</th><th className="pb-2">Brand</th><th className="pb-2">Category</th><th className="pb-2">Variants</th><th className="pb-2">Actions</th></tr></thead>
               <tbody>
                 {data.items.map((product) => (
                   <tr key={product.id} className="align-top border-t">
+                    <td className="py-3 pr-3"><Thumb imageId={pickImageId(product.images)} alt={product.name} /></td>
                     <td className="py-3 font-medium">{product.name}</td>
                     <td className="py-3">{product.brand.name}</td>
                     <td className="py-3">{product.category.name}</td>
@@ -100,7 +103,7 @@ export default function ProductsPage() {
                     </td>
                   </tr>
                 ))}
-                {data.items.length === 0 && <tr><td colSpan={5} className="py-6 text-center text-gray-500">No products found.</td></tr>}
+                {data.items.length === 0 && <tr><td colSpan={6} className="py-6 text-center text-gray-500">No products found.</td></tr>}
               </tbody>
             </table>
           </div>

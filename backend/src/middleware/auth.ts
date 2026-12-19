@@ -55,3 +55,15 @@ export function requirePermission(permission: Permission) {
     next();
   };
 }
+
+export function requireAnyPermission(...permissions: Permission[]) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    if (!req.user) {
+      return res.status(401).json({ error: "Please log in" });
+    }
+    if (!permissions.some((permission) => req.user!.permissions.includes(permission))) {
+      return res.status(403).json({ error: "You do not have permission to do this" });
+    }
+    next();
+  };
+}

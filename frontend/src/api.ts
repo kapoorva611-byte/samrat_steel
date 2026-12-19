@@ -35,3 +35,13 @@ export async function api<T>(
 
   return data as T;
 }
+
+export async function apiUpload<T>(path: string, form: FormData): Promise<T> {
+  const response = await fetch(`/api${path}`, { method: "POST", body: form });
+  const data = await response.json().catch(() => null);
+
+  if (!response.ok) {
+    throw new ApiError(data?.error ?? "The upload failed", response.status);
+  }
+  return data as T;
+}

@@ -4,6 +4,7 @@ import { Prisma } from "../../generated/prisma/client.js";
 import { AppError } from "../../errors.js";
 import { validateBody } from "../../middleware/validate.js";
 import { requirePermission } from "../../middleware/auth.js";
+import { removeImage } from "../../storage/imageStorage.js";
 import { addVariantsSchema, createProductSchema } from "./product.schemas.js";
 
 export const productsRouter = Router();
@@ -134,7 +135,15 @@ productsRouter.get("/", requirePermission("catalogue.view"), async (req, res) =>
   const [items, total] = await Promise.all([
     prisma.product.findMany({
       where,
-      include: { brand: true, category: true, variants: true },
+      include: {
+        brand: true,
+        category: true,
+        variants: true,
+        images: {
+          orderBy: { position: "asc" },
+          select: { id: true, variantId: true, isPrimary: true, position: true },
+        },
+      },
       orderBy: { name: "asc" },
       skip: (page - 1) * pageSize,
       take: pageSize,
@@ -157,6 +166,10 @@ productsRouter.get("/:id", requirePermission("catalogue.view"), async (req, res)
       brand: true,
       category: true,
       variants: { orderBy: { id: "asc" } },
+      images: {
+        orderBy: { position: "asc" },
+        select: { id: true, variantId: true, isPrimary: true, position: true },
+      },
     },
   });
 
@@ -380,12 +393,19 @@ productsRouter.delete(
       });
     }
 
+    const photos = await prisma.productImage.findMany({
+      where: { productId: id },
+      select: { fileKey: true },
+    });
+
     await prisma.$transaction([
       prisma.stockLevel.deleteMany({ where: { variant: { productId: id } } }),
       prisma.variantCost.deleteMany({ where: { variant: { productId: id } } }),
       prisma.productVariant.deleteMany({ where: { productId: id } }),
       prisma.product.delete({ where: { id } }),
     ]);
+
+    await Promise.all(photos.map((photo) => removeImage(photo.fileKey)));
 
     res.status(204).send();
   },

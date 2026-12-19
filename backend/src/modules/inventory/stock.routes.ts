@@ -177,6 +177,10 @@ stockRouter.get("/summary", requirePermission("stock.view"), async (req, res) =>
     include: {
       brand: true,
       category: true,
+      images: {
+        orderBy: { position: "asc" },
+        select: { id: true, variantId: true, isPrimary: true, position: true },
+      },
       variants: {
         where: { isActive: true },
         orderBy: { id: "asc" },
@@ -213,6 +217,7 @@ stockRouter.get("/summary", requirePermission("stock.view"), async (req, res) =>
       name: product.name,
       brand: product.brand.name,
       category: product.category.name,
+      images: product.images,
       totalUnits: variants.reduce((sum, variant) => sum + variant.totalUnits, 0),
       variants,
     };

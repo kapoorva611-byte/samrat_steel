@@ -1,3 +1,5 @@
+import type { ImageRef } from "./images";
+
 export type Brand = { id: number; name: string };
 export type Category = { id: number; name: string };
 export type Godown = { id: number; name: string; address: string | null; isActive: boolean };
@@ -21,6 +23,7 @@ export type Product = {
   brand: Brand;
   category: Category;
   variants: Variant[];
+  images: ImageRef[];
 };
 
 export type ProductList = { items: Product[]; total: number; page: number; pageSize: number };
@@ -92,6 +95,7 @@ export type StockSummary = {
     name: string;
     brand: string;
     category: string;
+    images: ImageRef[];
     totalUnits: number;
     variants: {
       variantId: number;

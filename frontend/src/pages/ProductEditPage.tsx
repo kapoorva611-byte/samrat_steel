@@ -8,6 +8,7 @@ import { variantLabel } from "../format";
 import type { Product, Variant } from "../types";
 import VariantQuickEntry from "../components/VariantQuickEntry";
 import { blankRow, rowsToPayload, type VariantRow } from "../components/variantQuickEntryHelpers";
+import ImagesPanel from "../components/ImagesPanel";
 import { Card, ErrorText, Field, Loading, PageHeader, inputClass, primaryBtn, secondaryBtn } from "../components/ui";
 
 function VariantEditor({ variant, productId }: { variant: Variant; productId: number }) {
@@ -49,6 +50,7 @@ function EditForm({ product }: { product: Product }) {
   const mutation = useMutation({ mutationFn: () => api(`/products/${product.id}`, { method: "PATCH", body: { name: name.trim(), description: description.trim(), brandId: Number(brandId), categoryId: Number(categoryId) } }), onSuccess: () => { client.invalidateQueries({ queryKey: ["products"] }); client.invalidateQueries({ queryKey: ["product", product.id] }); navigate("/products"); } });
   function submit(e: FormEvent) { e.preventDefault(); mutation.mutate(); }
   return <div className="max-w-3xl space-y-6"><form onSubmit={submit}><Card><div className="grid gap-4 sm:grid-cols-2"><div className="sm:col-span-2"><Field label="Product name"><input required value={name} onChange={(e) => setName(e.target.value)} className={inputClass}/></Field></div><Field label="Brand"><select value={brandId} onChange={(e) => setBrandId(e.target.value)} className={inputClass}>{brands.data?.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select></Field><Field label="Category"><select value={categoryId} onChange={(e) => setCategoryId(e.target.value)} className={inputClass}>{categories.data?.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field><div className="sm:col-span-2"><Field label="Description"><textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={2} className={inputClass}/></Field></div></div><ErrorText error={mutation.error}/><div className="mt-4 flex gap-3"><button type="submit" disabled={mutation.isPending} className={primaryBtn}>{mutation.isPending ? "Saving..." : "Save product"}</button><button type="button" onClick={() => navigate("/products")} className={secondaryBtn}>Back</button></div></Card></form>
+    <ImagesPanel productId={product.id} variants={product.variants} />
     <Card><h2 className="mb-1 font-semibold text-green-900">Variants</h2><p className="mb-4 text-sm text-gray-500">Price changes affect future bills only. The SKU can't be changed here.</p><div className="space-y-4">{product.variants.map((v) => <VariantEditor key={v.id} variant={v} productId={product.id}/>)}</div></Card>
     <AddVariants productId={product.id}/>
   </div>;

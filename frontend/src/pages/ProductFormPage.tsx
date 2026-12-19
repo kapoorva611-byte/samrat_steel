@@ -27,7 +27,7 @@ export default function ProductFormPage() {
   const brands = useBrands();
   const categories = useCategories();
   const nameRef = useRef<HTMLInputElement>(null);
-  const modeRef = useRef<"list" | "another">("list");
+  const modeRef = useRef<"list" | "another" | "photos">("list");
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [brandId, setBrandId] = useState(() => localStorage.getItem("lastBrandId") ?? "");
@@ -35,8 +35,8 @@ export default function ProductFormPage() {
   const [rows, setRows] = useState<VariantRow[]>([blankRow()]);
   const [savedName, setSavedName] = useState("");
   const mutation = useMutation({
-    mutationFn: (body: unknown) => api("/products", { method: "POST", body }),
-    onSuccess: () => {
+    mutationFn: (body: unknown) => api<{ id: number }>("/products", { method: "POST", body }),
+    onSuccess: (created) => {
       for (const key of ["products", "variant-search", "stock-summary", "dashboard"]) {
         queryClient.invalidateQueries({ queryKey: [key] });
       }
@@ -48,6 +48,8 @@ export default function ProductFormPage() {
         setDescription("");
         setRows([blankRow()]);
         nameRef.current?.focus();
+      } else if (modeRef.current === "photos") {
+        navigate(`/products/${created.id}/edit`);
       } else {
         navigate("/products");
       }
@@ -82,6 +84,7 @@ export default function ProductFormPage() {
       <div className="flex flex-wrap gap-3">
         <button type="submit" onClick={() => { modeRef.current = "list"; }} disabled={mutation.isPending} className={primaryBtn}>{mutation.isPending ? "Saving..." : "Save product"}</button>
         <button type="submit" onClick={() => { modeRef.current = "another"; }} disabled={mutation.isPending} className={secondaryBtn}>Save and add another</button>
+        <button type="submit" onClick={() => { modeRef.current = "photos"; }} disabled={mutation.isPending} className={secondaryBtn}>Save and add photos</button>
         <button type="button" onClick={() => navigate("/products")} className={secondaryBtn}>Cancel</button>
       </div>
     </form>

@@ -7,6 +7,14 @@ export function errorHandler(
   res: Response,
   _next: NextFunction,
 ) {
+  if (err?.name === "MulterError") {
+    const messages: Record<string, string> = {
+      LIMIT_FILE_SIZE: "That photo is too large (12 MB maximum each)",
+      LIMIT_FILE_COUNT: "Too many photos at once (6 maximum per upload)",
+      LIMIT_UNEXPECTED_FILE: "Unexpected file in the upload",
+    };
+    return res.status(400).json({ error: messages[err.code] ?? "The upload failed" });
+  }
   if (err instanceof AppError) {
     return res.status(err.status).json({ error: err.message });
   }

@@ -2,6 +2,7 @@ import express from "express";
 import { brandsRouter } from "./modules/catalogue/brands.routes.js";
 import { categoriesRouter } from "./modules/catalogue/categories.routes.js";
 import { productsRouter } from "./modules/catalogue/products.routes.js";
+import { imageFilesRouter, productImagesRouter } from "./modules/catalogue/images.routes.js";
 import { godownsRouter } from "./modules/inventory/godowns.routes.js";
 import { stockRouter } from "./modules/inventory/stock.routes.js";
 import { dashboardRouter } from "./modules/dashboard/dashboard.routes.js";
@@ -25,7 +26,8 @@ app.get("/health", (req, res) => {
 app.use("/api/auth", authRouter);
 app.use("/api/brands", requireAuth, brandsRouter);
 app.use("/api/categories", requireAuth, categoriesRouter);
-app.use("/api/products", requireAuth, productsRouter);
+app.use("/api/products", requireAuth, productsRouter, productImagesRouter);
+app.use("/api/images", requireAuth, imageFilesRouter);
 app.use("/api/variants", requireAuth, variantsRouter);
 app.use("/api/godowns", requireAuth, godownsRouter);
 app.use("/api/stock", requireAuth, stockRouter);
