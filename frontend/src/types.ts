@@ -69,3 +69,14 @@ export type Summary = {
     note: string | null;
   }[];
 };
+
+export type Role = { id: number; name: string; permissions: string[] };
+
+export type StaffUser = {
+  id: number;
+  name: string;
+  email: string;
+  isActive: boolean;
+  createdAt: string;
+  role: { id: number; name: string };
+};

@@ -1,5 +1,5 @@
-import { NavLink, Outlet } from "react-router-dom";
-import { ArrowLeftRight, History, LayoutDashboard, LogOut, Package, Warehouse } from "lucide-react";
+import { Link, NavLink, Outlet } from "react-router-dom";
+import { ArrowLeftRight, History, LayoutDashboard, LogOut, Package, Users, Warehouse } from "lucide-react";
 import { useAuth } from "../auth";
 
 const links = [
@@ -8,6 +8,7 @@ const links = [
   { to: "/stock", label: "Stock by godown", icon: Warehouse, any: ["stock.view"] },
   { to: "/stock/actions", label: "Receive / Transfer", icon: ArrowLeftRight, any: ["stock.receive", "stock.transfer", "stock.adjust"] },
   { to: "/movements", label: "Movement history", icon: History, any: ["stock.view"] },
+  { to: "/staff", label: "Staff", icon: Users, any: ["users.manage"] },
 ];
 
 export default function Layout() {
@@ -19,7 +20,7 @@ export default function Layout() {
       <nav className="flex flex-col gap-1">{visible.map(({ to, label, icon: Icon }) => <NavLink key={to} to={to} end className={({ isActive }) => `flex items-center gap-3 rounded-lg px-3 py-2 text-sm ${isActive ? "bg-green-700 font-medium" : "hover:bg-green-800"}`}><Icon size={18}/>{label}</NavLink>)}</nav>
     </aside>
     <div className="flex min-w-0 flex-1 flex-col">
-      <header className="flex items-center justify-between border-b bg-white px-6 py-3"><span className="text-sm font-semibold text-green-900 md:hidden">Samrat Steel</span><span className="hidden text-sm text-gray-500 md:inline">Admin portal</span><div className="flex items-center gap-4"><span className="text-sm font-medium text-gray-700">{user?.name}</span><button onClick={() => void logout()} className="flex items-center gap-1 text-sm text-gray-600 hover:text-gray-900"><LogOut size={16}/>Log out</button></div></header>
+      <header className="flex items-center justify-between border-b bg-white px-6 py-3"><span className="text-sm font-semibold text-green-900 md:hidden">Samrat Steel</span><span className="hidden text-sm text-gray-500 md:inline">Admin portal</span><div className="flex items-center gap-4"><span className="text-sm font-medium text-gray-700">{user?.name}</span><Link to="/account" className="text-sm text-gray-600 hover:text-gray-900">Change password</Link><button onClick={() => void logout()} className="flex items-center gap-1 text-sm text-gray-600 hover:text-gray-900"><LogOut size={16}/>Log out</button></div></header>
       <nav className="flex gap-2 overflow-x-auto border-b bg-white px-4 py-2 md:hidden">{visible.map(({ to, label }) => <NavLink key={to} to={to} end className={({ isActive }) => `whitespace-nowrap rounded-full px-3 py-1 text-sm ${isActive ? "bg-green-700 text-white" : "bg-gray-100 text-gray-700"}`}>{label}</NavLink>)}</nav>
       <main className="p-6"><Outlet/></main>
     </div>

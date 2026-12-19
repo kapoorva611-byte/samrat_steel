@@ -89,6 +89,27 @@ productsRouter.get("/", requirePermission("catalogue.view"), async (req, res) =>
   res.json({ items, total, page, pageSize });
 });
 
+productsRouter.get("/:id", requirePermission("catalogue.view"), async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) {
+    return res.status(400).json({ error: "Invalid product id" });
+  }
+
+  const product = await prisma.product.findUnique({
+    where: { id },
+    include: {
+      brand: true,
+      category: true,
+      variants: { orderBy: { id: "asc" } },
+    },
+  });
+
+  if (!product) {
+    return res.status(404).json({ error: "Product not found" });
+  }
+  res.json(product);
+});
+
 // POST /api/products -> create a product together with its variants
 productsRouter.post(
   "/",
@@ -155,6 +176,16 @@ productsRouter.patch("/:id", requirePermission("catalogue.manage"), async (req, 
 
   if (Object.keys(data).length === 0) {
     return res.status(400).json({ error: "Nothing to update" });
+  }
+  if (data.isActive === false) {
+    const withStock = await prisma.stockLevel.count({
+      where: { variant: { productId: id }, quantity: { gt: 0 } },
+    });
+    if (withStock > 0) {
+      return res
+        .status(409)
+        .json({ error: "Cannot deactivate a product that still has stock" });
+    }
   }
   if (data.name === "") {
     return res.status(400).json({ error: "Name cannot be empty" });

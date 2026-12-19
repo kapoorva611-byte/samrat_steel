@@ -9,6 +9,9 @@ import StockActionsPage from "./pages/StockActionsPage";
 import MovementsPage from "./pages/MovementsPage";
 import RequirePermission from "./components/RequirePermission";
 import Layout from "./components/Layout";
+import ProductEditPage from "./pages/ProductEditPage";
+import StaffPage from "./pages/StaffPage";
+import AccountPage from "./pages/AccountPage";
 
 export default function App() {
   return (
@@ -22,12 +25,17 @@ export default function App() {
           </Route>
           <Route element={<RequirePermission permission="catalogue.manage" />}>
             <Route path="/products/new" element={<ProductFormPage />} />
+            <Route path="/products/:id/edit" element={<ProductEditPage />} />
           </Route>
           <Route element={<RequirePermission permission="stock.view" />}>
             <Route path="/stock" element={<StockPage />} />
             <Route path="/movements" element={<MovementsPage />} />
           </Route>
           <Route path="/stock/actions" element={<StockActionsPage />} />
+          <Route path="/account" element={<AccountPage />} />
+          <Route element={<RequirePermission permission="users.manage" />}>
+            <Route path="/staff" element={<StaffPage />} />
+          </Route>
         </Route>
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
