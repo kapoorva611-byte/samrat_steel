@@ -1,1 +1,56 @@
 @import "tailwindcss";
+
+@theme {
+  --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+
+  --color-green-50: #eef5f0;
+  --color-green-100: #d8e8de;
+  --color-green-200: #b3d1bf;
+  --color-green-300: #84b398;
+  --color-green-400: #52906e;
+  --color-green-500: #2f7452;
+  --color-green-600: #1f5c3f;
+  --color-green-700: #1a4d35;
+  --color-green-800: #153e2b;
+  --color-green-900: #0f2e20;
+
+  --color-gray-50: #f6f7f6;
+  --color-gray-100: #eceeed;
+  --color-gray-200: #dfe3e0;
+  --color-gray-300: #c9cfcb;
+  --color-gray-400: #9aa39d;
+  --color-gray-500: #6b756e;
+  --color-gray-600: #515a54;
+  --color-gray-700: #3b433d;
+  --color-gray-800: #272d29;
+  --color-gray-900: #181c19;
+
+  --radius-lg: 0.375rem;
+  --radius-xl: 0.5rem;
+}
+
+@layer base {
+  body {
+    background-color: var(--color-gray-50);
+    color: var(--color-gray-800);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  table {
+    font-variant-numeric: tabular-nums;
+  }
+
+  th {
+    font-weight: 500;
+    padding-bottom: 0.5rem;
+  }
+
+  tbody tr:hover {
+    background-color: var(--color-gray-50);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-green-500);
+    outline-offset: 2px;
+  }
+}
