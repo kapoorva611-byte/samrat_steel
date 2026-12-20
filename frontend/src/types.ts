@@ -74,6 +74,47 @@ export type Movement = {
   createdBy: { name: string } | null;
 };
 
+export type StockRequest = {
+  id: number;
+  type: "ADDITION" | "DISCREPANCY";
+  status: "PENDING" | "APPROVED" | "REJECTED";
+  variantId: number;
+  godownId: number;
+  quantity: number;
+  reasonText: string;
+  discrepancyReason: "DAMAGE" | "MISSING" | "COUNT_MISMATCH" | "OTHER" | null;
+  note: string;
+  requestedAt: string;
+  decidedAt: string | null;
+  approvedQuantity: number | null;
+  rejectionReason: string | null;
+  stockBefore: number | null;
+  stockAfter: number | null;
+  variant: { sku: string; colour: string | null; colourCode: string | null; size: string | null; product: { name: string } };
+  godown: { name: string };
+  requestedBy: { id: number; name: string };
+  decidedBy: { id: number; name: string } | null;
+};
+
+export type StockTransfer = {
+  id: number;
+  quantity: number;
+  dispatchedQuantity: number;
+  receivedQuantity: number;
+  writtenOffQuantity: number;
+  status: "INITIATED" | "IN_TRANSIT" | "PARTIALLY_RECEIVED" | "COMPLETED";
+  note: string | null;
+  dispatchNote: string | null;
+  requestedAt: string;
+  dispatchedAt: string | null;
+  variant: { sku: string; colour: string | null; colourCode: string | null; size: string | null; product: { name: string } };
+  fromGodown: { id: number; name: string };
+  toGodown: { id: number; name: string };
+  requestedBy: { id: number; name: string };
+  dispatchedBy: { id: number; name: string } | null;
+  receipts: { id: number; quantity: number; discrepancyQuantity: number; discrepancyNote: string | null; note: string | null; receivedAt: string; receivedBy: { id: number; name: string } }[];
+};
+
 export type Summary = {
   productCount: number;
   variantCount: number;
@@ -98,6 +139,7 @@ export type Summary = {
     product: string;
     sku: string;
     note: string | null;
+      createdBy: { id: number; name: string } | null;
   }[];
 };
 
@@ -110,7 +152,8 @@ export type StaffUser = {
   isActive: boolean;
   mustChangePassword: boolean;
   createdAt: string;
-  role: { id: number; name: string };
+  role: { id: number; name: string; permissions: string[] };
+  godownAssignments: { godownId: number; godown: { id: number; name: string } }[];
 };
 
 export type StockSummary = {

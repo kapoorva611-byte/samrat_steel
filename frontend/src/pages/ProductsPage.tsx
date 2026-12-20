@@ -16,6 +16,8 @@ export default function ProductsPage() {
   const brands = useBrands();
   const categories = useCategories();
   const [search, setSearch] = useState("");
+  const [modelCode, setModelCode] = useState("");
+  const [colour, setColour] = useState("");
   const [brandId, setBrandId] = useState("");
   const [categoryId, setCategoryId] = useState("");
   const [page, setPage] = useState(1);
@@ -36,6 +38,8 @@ export default function ProductsPage() {
 
   const params = new URLSearchParams({ page: String(page), pageSize: "20" });
   if (search.trim()) params.set("search", search.trim());
+  if (modelCode.trim()) params.set("modelCode", modelCode.trim());
+  if (colour.trim()) params.set("colour", colour.trim());
   if (brandId) params.set("brandId", brandId);
   if (categoryId) params.set("categoryId", categoryId);
   if (showInactive) params.set("includeInactive", "true");
@@ -55,13 +59,15 @@ export default function ProductsPage() {
         )}
       </PageHeader>
       <Card className="mb-4">
-        <div className="grid gap-3 sm:grid-cols-3">
-          <input value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} placeholder="Search name, brand or SKU" className={inputClass}/>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          <input value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} placeholder="Search name, series or SKU" className={inputClass}/>
+          <input value={modelCode} onChange={(e) => { setModelCode(e.target.value); setPage(1); }} placeholder="Model code" className={inputClass}/>
+          <input value={colour} onChange={(e) => { setColour(e.target.value); setPage(1); }} placeholder="Colour name or code" className={inputClass}/>
           <select value={brandId} onChange={(e) => { setBrandId(e.target.value); setPage(1); }} className={inputClass}>
-            <option value="">All brands</option>{brands.data?.map((brand) => <option key={brand.id} value={brand.id}>{brand.name}</option>)}
+            <option value="">All manufacturers / brands</option>{brands.data?.map((brand) => <option key={brand.id} value={brand.id}>{brand.name}</option>)}
           </select>
           <select value={categoryId} onChange={(e) => { setCategoryId(e.target.value); setPage(1); }} className={inputClass}>
-            <option value="">All categories</option>{categories.data?.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
+            <option value="">All product types</option>{categories.data?.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
           </select>
         </div>
         <label className="mt-3 flex items-center gap-2 text-sm text-gray-600">

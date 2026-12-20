@@ -4,6 +4,7 @@ import { prisma } from "../../db.js";
 import { AppError } from "../../errors.js";
 import { requirePermission } from "../../middleware/auth.js";
 import { validateBody } from "../../middleware/validate.js";
+import { visibleGodownIds } from "./godownAccess.js";
 
 export const godownsRouter = Router();
 
@@ -36,8 +37,22 @@ function parseId(value: string | string[] | undefined) {
 }
 
 // List all godowns for stock and movement dropdowns.
-godownsRouter.get("/", requirePermission("stock.view"), async (_req, res) => {
-  const godowns = await prisma.godown.findMany({ orderBy: { name: "asc" } });
+godownsRouter.get("/", requirePermission("stock.view"), async (req, res) => {
+  const allowed = await visibleGodownIds(req.user!);
+  const godowns = await prisma.godown.findMany({
+    where: allowed === null ? {} : { id: { in: allowed } },
+    orderBy: { name: "asc" },
+  });
+  res.json(godowns);
+});
+
+// A manager may choose a transfer destination by name, without viewing its stock.
+godownsRouter.get("/destinations", requirePermission("stock.transfer"), async (_req, res) => {
+  const godowns = await prisma.godown.findMany({
+    where: { isActive: true },
+    orderBy: { name: "asc" },
+    select: { id: true, name: true },
+  });
   res.json(godowns);
 });
 

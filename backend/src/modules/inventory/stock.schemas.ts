@@ -15,6 +15,38 @@ export const transferSchema = z.object({
   note: z.string().trim().optional(),
 });
 
+export const transferReceiptSchema = z.object({
+  quantity: z.number().int().positive("Received quantity must be a positive whole number"),
+  note: z.string().trim().max(500).optional(),
+});
+
+export const transferDispatchSchema = z.object({
+  quantity: z.number().int().positive(),
+  note: z.string().trim().max(500).optional(),
+});
+
+export const stockAdditionRequestSchema = z.object({
+  variantId: z.number().int().positive(),
+  godownId: z.number().int().positive(),
+  quantity: z.number().int().positive("Quantity must be a positive whole number"),
+  reasonText: z.string().trim().min(1).max(200),
+  note: z.string().trim().min(1, "Explain what was physically counted").max(1000),
+});
+
+export const stockDiscrepancyRequestSchema = z.object({
+  variantId: z.number().int().positive(),
+  godownId: z.number().int().positive(),
+  quantity: z.number().int().positive("Quantity must be a positive whole number"),
+  discrepancyReason: z.enum(["DAMAGE", "MISSING", "COUNT_MISMATCH", "OTHER"]),
+  reasonText: z.string().trim().min(1).max(200),
+  note: z.string().trim().min(1, "Explain the discrepancy").max(1000),
+});
+
+export const stockRequestDecisionSchema = z.discriminatedUnion("decision", [
+  z.object({ decision: z.literal("APPROVE"), approvedQuantity: z.number().int().positive().optional() }),
+  z.object({ decision: z.literal("REJECT"), rejectionReason: z.string().trim().min(1).max(500) }),
+]);
+
 export const adjustmentSchema = z.object({
   variantId: z.number().int().positive(),
   godownId: z.number().int().positive(),

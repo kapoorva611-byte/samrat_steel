@@ -141,6 +141,13 @@ productsRouter.get("/", requirePermission("catalogue.view"), async (req, res) =>
     return res.status(400).json({ error: "search must be a string" });
   }
   const search = (req.query.search ?? "").trim();
+  for (const key of ["modelCode", "colour"] as const) {
+    if (req.query[key] !== undefined && typeof req.query[key] !== "string") {
+      return res.status(400).json({ error: `${key} must be a string` });
+    }
+  }
+  const modelCode = String(req.query.modelCode ?? "").trim();
+  const colour = String(req.query.colour ?? "").trim();
   const brandId = parsePositiveIntegerQuery(req.query.brandId);
   const categoryId = parsePositiveIntegerQuery(req.query.categoryId);
   const requestedPage = parsePositiveIntegerQuery(req.query.page);
@@ -164,6 +171,17 @@ productsRouter.get("/", requirePermission("catalogue.view"), async (req, res) =>
     ...(req.query.includeInactive !== "true" && { isActive: true }),
     ...(brandId !== undefined ? { brandId } : {}),
     ...(categoryId !== undefined ? { categoryId } : {}),
+    ...(modelCode && { modelCode: { contains: modelCode, mode: "insensitive" as const } }),
+    ...(colour && {
+      variants: {
+        some: {
+          OR: [
+            { colour: { contains: colour, mode: "insensitive" as const } },
+            { colourCode: { contains: colour, mode: "insensitive" as const } },
+          ],
+        },
+      },
+    }),
     ...(search && {
       OR: [
         { name: contains },

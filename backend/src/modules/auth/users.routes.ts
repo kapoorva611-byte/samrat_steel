@@ -16,7 +16,8 @@ const userSelect = {
   isActive: true,
   mustChangePassword: true,
   createdAt: true,
-  role: { select: { id: true, name: true } },
+  role: { select: { id: true, name: true, permissions: true } },
+  godownAssignments: { include: { godown: { select: { id: true, name: true } } }, orderBy: { godownId: "asc" as const } },
 } as const;
 
 const createUserSchema = z.object({
@@ -24,12 +25,14 @@ const createUserSchema = z.object({
   email: z.string().trim().toLowerCase().email(),
   password: z.string().min(10, "Password must be at least 10 characters"),
   roleId: z.number().int().positive(),
+  godownIds: z.array(z.number().int().positive()).max(100).optional(),
 });
 
 const updateUserSchema = z
   .object({
     isActive: z.boolean().optional(),
     roleId: z.number().int().positive().optional(),
+    godownIds: z.array(z.number().int().positive()).max(100).refine((ids) => new Set(ids).size === ids.length, "Godowns must not be repeated").optional(),
   })
   .refine((data) => data.isActive !== undefined || data.roleId !== undefined, {
     message: "At least one field is required",
@@ -38,6 +41,17 @@ const updateUserSchema = z
 const resetPasswordSchema = z.object({
   password: z.string().min(10, "Password must be at least 10 characters"),
 });
+
+async function validateGodownAssignments(roleId: number, godownIds: number[]) {
+  if (godownIds.length === 0) return;
+  const role = await prisma.role.findUnique({ where: { id: roleId }, select: { permissions: true } });
+  if (!role) throw new AppError("Role not found", 404);
+  if (!role.permissions.includes("stock.transfer") || role.permissions.includes("stock.manage")) {
+    throw new AppError("Only a Godown Manager can be assigned godowns");
+  }
+  const active = await prisma.godown.findMany({ where: { id: { in: godownIds }, isActive: true }, select: { id: true } });
+  if (active.length !== new Set(godownIds).size) throw new AppError("Choose existing active godowns");
+}
 
 usersRouter.get("/", requirePermission("users.manage"), async (_req, res) => {
   const users = await prisma.user.findMany({
@@ -52,11 +66,20 @@ usersRouter.post(
   requirePermission("users.manage"),
   validateBody(createUserSchema),
   async (req, res) => {
-    const { name, email, password, roleId } = req.body;
+    const { name, email, password, roleId, godownIds = [] } = req.body as z.infer<typeof createUserSchema>;
+    await validateGodownAssignments(roleId, godownIds);
     const passwordHash = await bcrypt.hash(password, 12);
-    const user = await prisma.user.create({
-      data: { name, email, passwordHash, roleId, mustChangePassword: true },
-      select: userSelect,
+    const user = await prisma.$transaction(async (tx) => {
+      const created = await tx.user.create({
+        data: { name, email, passwordHash, roleId, mustChangePassword: true },
+        select: { id: true },
+      });
+      if (godownIds.length > 0) {
+        await tx.godownAssignment.createMany({
+          data: [...new Set(godownIds)].map((godownId) => ({ userId: created.id, godownId, assignedById: req.user!.id })),
+        });
+      }
+      return tx.user.findUniqueOrThrow({ where: { id: created.id }, select: userSelect });
     });
     res.status(201).json(user);
   },
@@ -90,6 +113,7 @@ usersRouter.patch(
   requirePermission("users.manage"),
   validateBody(updateUserSchema),
   async (req, res) => {
+    const body = req.body as z.infer<typeof updateUserSchema>;
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) {
       throw new AppError("Invalid user id");
@@ -100,10 +124,35 @@ usersRouter.patch(
         409,
       );
     }
-    const user = await prisma.user.update({
-      where: { id },
-      data: req.body,
-      select: userSelect,
+    const current = await prisma.user.findUnique({ where: { id }, include: { role: true } });
+    if (!current) throw new AppError("User not found", 404);
+    const targetRoleId = body.roleId ?? current.roleId;
+    if (body.godownIds !== undefined) await validateGodownAssignments(targetRoleId, body.godownIds);
+    const targetRole = body.roleId !== undefined
+      ? await prisma.role.findUnique({ where: { id: targetRoleId }, select: { permissions: true } })
+      : current.role;
+    if (!targetRole) throw new AppError("Role not found", 404);
+
+    const user = await prisma.$transaction(async (tx) => {
+      const updated = await tx.user.update({
+        where: { id },
+        data: {
+          ...(body.isActive !== undefined && { isActive: body.isActive }),
+          ...(body.roleId !== undefined && { roleId: body.roleId }),
+        },
+        select: { id: true },
+      });
+      if (body.godownIds !== undefined) {
+        await tx.godownAssignment.deleteMany({ where: { userId: id } });
+        if (body.godownIds.length > 0) {
+          await tx.godownAssignment.createMany({
+            data: [...new Set(body.godownIds)].map((godownId) => ({ userId: id, godownId, assignedById: req.user!.id })),
+          });
+        }
+      } else if (body.roleId !== undefined && (!targetRole.permissions.includes("stock.transfer") || targetRole.permissions.includes("stock.manage"))) {
+        await tx.godownAssignment.deleteMany({ where: { userId: id } });
+      }
+      return tx.user.findUniqueOrThrow({ where: { id: updated.id }, select: userSelect });
     });
     res.json(user);
   },

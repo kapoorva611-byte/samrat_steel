@@ -27,8 +27,8 @@ async function main() {
   console.log(`Database: ${dbName}`);
   console.log(
     everything
-      ? "This deletes ALL products, variants, photos, costs, stock, movements, brands, categories and godowns."
-      : "This deletes all products, variants, photos, costs, stock levels and movements.",
+      ? "This deletes ALL products, variants, photos, costs, stock, movements, requests, transfers, brands, categories and godowns."
+      : "This deletes all products, variants, photos, costs, stock levels, movements, requests and transfers.",
   );
   console.log("Users and roles are kept.");
 
@@ -46,6 +46,14 @@ async function main() {
   }
 
   const tables = [
+    "goods_receipt_lines",
+    "goods_receipts",
+    "purchase_invoice_lines",
+    "purchase_invoices",
+    "suppliers",
+    "stock_transfer_receipts",
+    "stock_transfers",
+    "stock_requests",
     "stock_movements",
     "stock_levels",
     "product_images",

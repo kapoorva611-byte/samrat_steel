@@ -13,6 +13,7 @@ import cookieParser from "cookie-parser";
 import { authRouter } from "./modules/auth/auth.routes.js";
 import { requireAuth } from "./middleware/auth.js";
 import { rolesRouter, usersRouter } from "./modules/auth/users.routes.js";
+import { purchasesRouter } from "./modules/purchases/purchases.routes.js";
 
 export const app = express();
 
@@ -32,6 +33,7 @@ app.use("/api/images", requireAuth, imageFilesRouter);
 app.use("/api/variants", requireAuth, variantsRouter);
 app.use("/api/godowns", requireAuth, godownsRouter);
 app.use("/api/stock", requireAuth, stockRouter);
+app.use("/api/purchases", requireAuth, purchasesRouter);
 app.use("/api/dashboard", requireAuth, dashboardRouter);
 app.use("/api/users", requireAuth, usersRouter);
 app.use("/api/roles", requireAuth, rolesRouter);

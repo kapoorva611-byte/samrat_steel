@@ -29,7 +29,7 @@ describe("access control", () => {
     await request(app).get("/api/stock/levels").expect(401);
   });
 
-  it("lets staff view stock but not transfer it", async () => {
+  it("lets view-only staff see stock but blocks every stock change", async () => {
     const agent = request.agent(app);
 
     await agent
@@ -39,10 +39,149 @@ describe("access control", () => {
 
     await agent.get("/api/stock/levels").expect(200);
     await agent
+      .post("/api/stock/receipts")
+      .send({ variantId: 1, godownId: 1, quantity: 1 })
+      .expect(403);
+    await agent
       .post("/api/stock/transfers")
       .send({ variantId: 1, fromGodownId: 1, toGodownId: 2, quantity: 1 })
       .expect(403);
+    await agent
+      .post("/api/stock/adjustments")
+      .send({ variantId: 1, godownId: 1, quantityChange: 1, reason: "ADJUSTMENT", note: "Correction" })
+      .expect(403);
+    await agent.get("/api/stock/requests").expect(403);
     await agent.get("/api/users").expect(403);
+  });
+
+  it("lets a Godown Manager transfer stock, but not receive or adjust it", async () => {
+    const managerRole = await prisma.role.create({
+      data: { name: "Godown Manager", permissions: ["catalogue.view", "stock.view", "stock.request", "stock.transfer"] },
+    });
+    const brand = await prisma.brand.create({ data: { name: "Nilkamal" } });
+    const category = await prisma.category.create({ data: { name: "Chairs" } });
+    const product = await prisma.product.create({
+      data: {
+        name: "Chair 2001",
+        brandId: brand.id,
+        categoryId: category.id,
+        variants: { create: { sku: "TEST-CHAIR" } },
+      },
+      include: { variants: true },
+    });
+    const source = await prisma.godown.create({ data: { name: "Main" } });
+    const destination = await prisma.godown.create({ data: { name: "Showroom" } });
+    const variant = product.variants[0]!;
+    await prisma.stockLevel.create({ data: { variantId: variant.id, godownId: source.id, quantity: 5 } });
+    const user = await prisma.user.update({
+      where: { email: "staff@example.com" },
+      data: { roleId: managerRole.id },
+    });
+    await prisma.godownAssignment.create({ data: { userId: user.id, godownId: source.id } });
+
+    const agent = request.agent(app);
+    await agent
+      .post("/api/auth/login")
+      .send({ email: "staff@example.com", password: "staff-password-123" })
+      .expect(200);
+    const transfer = await agent
+      .post("/api/stock/transfers")
+      .send({ variantId: variant.id, fromGodownId: source.id, toGodownId: destination.id, quantity: 2 })
+      .expect(201);
+    await agent.post(`/api/stock/transfers/${transfer.body.id}/dispatch`).send({ quantity: 2 }).expect(200);
+    await agent.post(`/api/stock/transfers/${transfer.body.id}/receipts`).send({ quantity: 2 }).expect(403);
+    const supplier = await prisma.supplier.create({ data: { name: "Test Supplier" } });
+    const invoice = await prisma.purchaseInvoice.create({
+      data: { supplierId: supplier.id, invoiceNumber: "INV-SECURITY", recordedById: user.id, lines: { create: { variantId: variant.id, invoiceQuantity: 10 } } },
+      include: { lines: true },
+    });
+    await agent.post("/api/purchases/invoices").send({ supplierId: supplier.id, invoiceNumber: "INV-NO", lines: [{ variantId: variant.id, invoiceQuantity: 1 }] }).expect(403);
+    const receipt = await agent.post(`/api/purchases/invoices/${invoice.id}/receipts`).send({
+      godownId: source.id,
+      lines: [{ invoiceLineId: invoice.lines[0]!.id, physicallyReceivedQty: 3, shortageQty: 1, damagedQty: 0, rejectedQty: 0 }],
+    }).expect(201);
+    expect(receipt.body.status).toBe("PENDING");
+    await agent.post(`/api/purchases/invoices/${invoice.id}/receipts`).send({
+      godownId: destination.id,
+      lines: [{ invoiceLineId: invoice.lines[0]!.id, physicallyReceivedQty: 1 }],
+    }).expect(403);
+    expect((await prisma.stockLevel.findUniqueOrThrow({ where: { variantId_godownId: { variantId: variant.id, godownId: source.id } } })).quantity).toBe(3);
+    const stockRequest = await agent
+      .post("/api/stock/requests/additions")
+      .send({ variantId: variant.id, godownId: source.id, quantity: 4, reasonText: "Counted extra", note: "Four boxes found" })
+      .expect(201);
+    expect((await prisma.stockLevel.findUniqueOrThrow({ where: { variantId_godownId: { variantId: variant.id, godownId: source.id } } })).quantity).toBe(3);
+    await agent.get("/api/stock/requests").expect(200);
+    await agent
+      .post("/api/stock/receipts")
+      .send({ variantId: variant.id, godownId: source.id, quantity: 1 })
+      .expect(403);
+    await agent
+      .post("/api/stock/adjustments")
+      .send({ variantId: variant.id, godownId: source.id, quantityChange: 1, reason: "ADJUSTMENT", note: "Correction" })
+      .expect(403);
+
+    const receiver = await prisma.user.create({
+      data: { name: "Receiver", email: "receiver@example.com", passwordHash: await bcrypt.hash("receiver-password-123", 4), roleId: managerRole.id },
+    });
+    await prisma.godownAssignment.create({ data: { userId: receiver.id, godownId: destination.id } });
+    const receiverAgent = request.agent(app);
+    await receiverAgent.post("/api/auth/login").send({ email: "receiver@example.com", password: "receiver-password-123" }).expect(200);
+    await receiverAgent.post(`/api/stock/transfers/${transfer.body.id}/receipts`).send({ quantity: 2 }).expect(200);
+
+    const adminRole = await prisma.role.create({ data: { name: "Admin", permissions: ["stock.manage", "stock.view", "stock.transfer", "stock.request"] } });
+    const admin = await prisma.user.create({
+      data: { name: "Admin", email: "admin@example.com", passwordHash: await bcrypt.hash("admin-password-123", 4), roleId: adminRole.id },
+    });
+    const adminAgent = request.agent(app);
+    await adminAgent.post("/api/auth/login").send({ email: "admin@example.com", password: "admin-password-123" }).expect(200);
+    const queue = await adminAgent.get("/api/stock/requests").expect(200);
+    expect(queue.body).toHaveLength(1);
+    const decision = await adminAgent.post(`/api/stock/requests/${stockRequest.body.id}/decision`).send({ decision: "APPROVE", approvedQuantity: 2 }).expect(200);
+    expect(decision.body).toMatchObject({ status: "APPROVED", approvedQuantity: 2, stockBefore: 3, stockAfter: 5, decidedById: admin.id });
+
+    const movements = await prisma.stockMovement.findMany();
+    expect(movements).toHaveLength(3);
+    expect(movements.filter((movement) => movement.referenceType === "TRANSFER")).toHaveLength(2);
+    expect(movements.find((movement) => movement.referenceType === "TRANSFER" && movement.quantityChange < 0)?.createdById).toBe(user.id);
+    expect(movements.find((movement) => movement.referenceType === "TRANSFER" && movement.quantityChange > 0)?.createdById).toBe(receiver.id);
+    expect(movements.find((movement) => movement.referenceType === "STOCK_REQUEST")?.createdById).toBe(admin.id);
+  });
+
+  it("allows an account with stock.manage to receive stock and records who did it", async () => {
+    const adminRole = await prisma.role.create({
+      data: { name: "Admin", permissions: ["catalogue.view", "stock.view", "stock.manage", "stock.transfer"] },
+    });
+    const brand = await prisma.brand.create({ data: { name: "Nilkamal" } });
+    const category = await prisma.category.create({ data: { name: "Chairs" } });
+    const product = await prisma.product.create({
+      data: {
+        name: "Chair 2001",
+        brandId: brand.id,
+        categoryId: category.id,
+        variants: { create: { sku: "TEST-CHAIR" } },
+      },
+      include: { variants: true },
+    });
+    const godown = await prisma.godown.create({ data: { name: "Main" } });
+    const variant = product.variants[0]!;
+    const user = await prisma.user.update({
+      where: { email: "staff@example.com" },
+      data: { roleId: adminRole.id },
+    });
+
+    const agent = request.agent(app);
+    await agent
+      .post("/api/auth/login")
+      .send({ email: "staff@example.com", password: "staff-password-123" })
+      .expect(200);
+    await agent
+      .post("/api/stock/receipts")
+      .send({ variantId: variant.id, godownId: godown.id, quantity: 2 })
+      .expect(201);
+
+    const movement = await prisma.stockMovement.findFirstOrThrow();
+    expect(movement.createdById).toBe(user.id);
   });
 
   it("blocks everything except a password change while one is pending", async () => {

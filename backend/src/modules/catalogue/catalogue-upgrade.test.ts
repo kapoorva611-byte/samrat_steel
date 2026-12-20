@@ -88,13 +88,18 @@ describe("catalogue upgrade: model details", () => {
     const agent = await loginWith(MANAGE);
     await agent
       .post("/api/products")
-      .send({ name: "Hexa", brandId, categoryId, modelCode: "ZZ-77", series: "Midback", variants: [{ colourCode: "35" }] })
+      .send({ name: "Hexa", brandId, categoryId, modelCode: "ZZ-77", series: "Midback", variants: [{ colour: "Black", colourCode: "35" }] })
       .expect(201);
 
     for (const term of ["zz-77", "midback", "35"]) {
       const res = await agent.get(`/api/products?search=${term}`).expect(200);
       expect(res.body.total).toBe(1);
     }
+
+    expect((await agent.get("/api/products?modelCode=zz-77").expect(200)).body.total).toBe(1);
+    expect((await agent.get("/api/products?colour=black").expect(200)).body.total).toBe(1);
+    expect((await agent.get("/api/products?colour=35").expect(200)).body.total).toBe(1);
+    expect((await agent.get(`/api/products?brandId=${brandId}&categoryId=${categoryId}`).expect(200)).body.total).toBe(1);
   });
 });
 

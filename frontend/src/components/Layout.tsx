@@ -1,6 +1,6 @@
 import { NavLink, Link, Outlet } from "react-router-dom";
 import { useState } from "react";
-import { LayoutDashboard, Package, Warehouse, ArrowLeftRight, History, Users, KeyRound, LogOut, MapPin, type LucideIcon } from "lucide-react";
+import { LayoutDashboard, Package, Warehouse, ArrowLeftRight, History, Users, KeyRound, LogOut, MapPin, FileText, type LucideIcon } from "lucide-react";
 import { useAuth } from "../auth";
 import { ConfirmDialog } from "./Modal";
 
@@ -11,7 +11,9 @@ const sections: { title: string; items: NavItem[] }[] = [
   { title: "Inventory", items: [
     { to: "/stock", label: "Stock overview", icon: Warehouse, any: ["stock.view"] },
     { to: "/godowns", label: "Godowns", icon: MapPin, any: ["godowns.manage"] },
-    { to: "/stock/actions", label: "Receive and transfer", icon: ArrowLeftRight, any: ["stock.receive", "stock.transfer", "stock.adjust"] },
+    { to: "/stock/requests", label: "Stock requests", icon: History, any: ["stock.request", "stock.manage"] },
+    { to: "/stock/actions", label: "Stock changes", icon: ArrowLeftRight, any: ["stock.manage", "stock.transfer"] },
+    { to: "/purchases", label: "Purchases & receipts", icon: FileText, any: ["purchases.manage", "stock.request", "stock.manage"] },
     { to: "/movements", label: "Movement history", icon: History, any: ["stock.view"] },
   ] },
   { title: "Administration", items: [{ to: "/staff", label: "Staff accounts", icon: Users, any: ["users.manage"] }] },

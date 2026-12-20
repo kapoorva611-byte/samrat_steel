@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { prisma } from "../../db.js";
 import { AppError } from "../../errors.js";
 
@@ -71,59 +70,277 @@ export async function transferStock(input: TransferStockInput) {
   }
 
   return prisma.$transaction(async (tx) => {
-    // Take stock out only if enough is available (one atomic command).
+    const godowns = await tx.godown.findMany({
+      where: { id: { in: [fromGodownId, toGodownId] }, isActive: true },
+      select: { id: true },
+    });
+    if (godowns.length !== 2) throw new AppError("Both godowns must exist and be active");
+    const transfer = await tx.stockTransfer.create({
+      data: {
+        variantId,
+        fromGodownId,
+        toGodownId,
+        quantity,
+        requestedById: userId,
+        ...(note !== undefined ? { note } : {}),
+      },
+      include: { fromGodown: true, toGodown: true },
+    });
+    return transfer;
+  });
+}
+
+export async function dispatchTransfer(input: { userId: number; transferId: number; quantity: number; note?: string }) {
+  const { userId, transferId, quantity, note } = input;
+  if (!Number.isSafeInteger(transferId) || transferId <= 0) throw new AppError("Invalid transfer id");
+  if (!Number.isInteger(quantity) || quantity <= 0) throw new AppError("Dispatched quantity must be a positive whole number");
+  return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT "id" FROM "stock_transfers" WHERE "id" = ${transferId} FOR UPDATE`;
+    const transfer = await tx.stockTransfer.findUnique({ where: { id: transferId } });
+    if (!transfer) throw new AppError("Transfer not found", 404);
+    if (transfer.status !== "INITIATED") throw new AppError("This transfer has already been dispatched", 409);
+    if (quantity !== transfer.quantity) throw new AppError("Dispatch the full requested quantity; split partial loads into separate transfers");
     const taken = await tx.stockLevel.updateMany({
-      where: { variantId, godownId: fromGodownId, quantity: { gte: quantity } },
+      where: { variantId: transfer.variantId, godownId: transfer.fromGodownId, quantity: { gte: quantity } },
       data: { quantity: { decrement: quantity } },
     });
+    if (taken.count !== 1) {
+      const current = await tx.stockLevel.findUnique({ where: { variantId_godownId: { variantId: transfer.variantId, godownId: transfer.fromGodownId } } });
+      throw new AppError(`Not enough stock. Only ${current?.quantity ?? 0} available in the source godown`, 409);
+    }
+    await tx.stockMovement.create({ data: {
+      variantId: transfer.variantId, godownId: transfer.fromGodownId, createdById: userId,
+      quantityChange: -quantity, reason: "TRANSFER_OUT", note: note?.trim() || transfer.note,
+      referenceType: "TRANSFER", referenceId: String(transfer.id),
+    } });
+    return tx.stockTransfer.update({ where: { id: transferId }, data: {
+      dispatchedQuantity: quantity, dispatchedById: userId, dispatchedAt: new Date(),
+      dispatchNote: note?.trim() || null, status: "IN_TRANSIT",
+    }, include: { fromGodown: true, toGodown: true } });
+  });
+}
 
-    if (taken.count === 0) {
-      const current = await tx.stockLevel.findUnique({
-        where: { variantId_godownId: { variantId, godownId: fromGodownId } },
-      });
-      const available = current?.quantity ?? 0;
-      throw new AppError(
-        `Not enough stock. Only ${available} available in the source godown`,
-        409,
-      );
+export async function receiveTransfer(input: {
+  userId: number;
+  transferId: number;
+  quantity: number;
+  note?: string;
+}) {
+  const { userId, transferId, quantity, note } = input;
+  if (!Number.isSafeInteger(transferId) || transferId <= 0) throw new AppError("Invalid transfer id");
+  if (!Number.isInteger(quantity) || quantity <= 0) throw new AppError("Received quantity must be a positive whole number");
+
+  return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT "id" FROM "stock_transfers" WHERE "id" = ${transferId} FOR UPDATE`;
+    const transfer = await tx.stockTransfer.findUnique({ where: { id: transferId } });
+    if (!transfer) throw new AppError("Transfer not found", 404);
+    if (transfer.status === "INITIATED") throw new AppError("Transfer must be dispatched before receipt", 409);
+    if (transfer.status === "COMPLETED") throw new AppError("This transfer is already complete", 409);
+    const outstanding = transfer.dispatchedQuantity - transfer.receivedQuantity - transfer.writtenOffQuantity;
+    const pendingDiscrepancy = await tx.stockRequest.findFirst({ where: { transferId, status: "PENDING" }, select: { id: true } });
+    if (pendingDiscrepancy) throw new AppError("This transfer has a pending discrepancy for admin review", 409);
+    if (quantity > outstanding) {
+      throw new AppError(`Cannot receive more than the ${outstanding} units still in transit`);
+    }
+    const discrepancyQuantity = outstanding - quantity;
+    if (discrepancyQuantity > 0 && !note?.trim()) {
+      throw new AppError("Explain the transfer quantity discrepancy in the receipt note");
     }
 
-    // Add stock to the destination.
+    const receivedQuantity = transfer.receivedQuantity + quantity;
+    const complete = receivedQuantity + transfer.writtenOffQuantity === transfer.dispatchedQuantity;
     await tx.stockLevel.upsert({
-      where: { variantId_godownId: { variantId, godownId: toGodownId } },
+      where: { variantId_godownId: { variantId: transfer.variantId, godownId: transfer.toGodownId } },
       update: { quantity: { increment: quantity } },
-      create: { variantId, godownId: toGodownId, quantity },
+      create: { variantId: transfer.variantId, godownId: transfer.toGodownId, quantity },
+    });
+    const receipt = await tx.stockTransferReceipt.create({
+      data: { transferId, quantity, receivedById: userId, discrepancyQuantity, ...(discrepancyQuantity > 0 ? { discrepancyNote: note!.trim() } : {}), ...(note ? { note: note.trim() } : {}) },
+    });
+    await tx.stockMovement.create({
+      data: {
+        variantId: transfer.variantId,
+        godownId: transfer.toGodownId,
+        createdById: userId,
+        quantityChange: quantity,
+        reason: "TRANSFER_IN",
+        ...(note ? { note: note.trim() } : {}),
+        referenceType: "TRANSFER",
+        referenceId: String(transferId),
+      },
+    });
+    if (discrepancyQuantity > 0) {
+      await tx.stockRequest.create({ data: {
+        type: "DISCREPANCY", status: "PENDING", variantId: transfer.variantId, godownId: transfer.toGodownId,
+        quantity: discrepancyQuantity, reasonText: "Transfer receipt shortfall", discrepancyReason: "MISSING",
+        transferId, note: note!.trim(), requestedById: userId,
+      } });
+    }
+    const updated = await tx.stockTransfer.update({
+      where: { id: transferId },
+      data: {
+        receivedQuantity,
+        status: complete ? "COMPLETED" : "PARTIALLY_RECEIVED",
+        ...(complete ? { completedAt: new Date() } : {}),
+      },
+      include: { fromGodown: true, toGodown: true, receipts: { orderBy: { receivedAt: "asc" } } },
+    });
+    return { transfer: updated, receipt };
+  });
+}
+
+export type StockRequestInput = {
+  userId: number;
+  variantId: number;
+  godownId: number;
+  quantity: number;
+  reasonText: string;
+  discrepancyReason?: "DAMAGE" | "MISSING" | "COUNT_MISMATCH" | "OTHER";
+  transferId?: number;
+  note: string;
+  type: "ADDITION" | "DISCREPANCY";
+};
+
+export async function submitStockRequest(input: StockRequestInput) {
+  const { userId, variantId, godownId, quantity, reasonText, discrepancyReason, transferId, note, type } = input;
+  if (!Number.isSafeInteger(variantId) || variantId <= 0 || !Number.isSafeInteger(godownId) || godownId <= 0) {
+    throw new AppError("variantId and godownId must be positive whole numbers");
+  }
+  if (!Number.isInteger(quantity) || quantity <= 0) throw new AppError("Quantity must be a positive whole number");
+  if (!reasonText.trim() || !note.trim()) throw new AppError("A reason and notes are required");
+  if (type === "DISCREPANCY" && !discrepancyReason) throw new AppError("Choose a discrepancy reason");
+  if (transferId !== undefined) {
+    if (type !== "DISCREPANCY" || discrepancyReason !== "MISSING") {
+      throw new AppError("Only missing items can be reported against an in-transit transfer");
+    }
+    const transfer = await prisma.stockTransfer.findUnique({ where: { id: transferId } });
+    if (!transfer || transfer.variantId !== variantId || transfer.toGodownId !== godownId || transfer.status === "COMPLETED" || transfer.status === "INITIATED") {
+      throw new AppError("Choose an open transfer for this variant and destination");
+    }
+    const outstanding = transfer.dispatchedQuantity - transfer.receivedQuantity - transfer.writtenOffQuantity;
+    if (quantity > outstanding) throw new AppError(`Only ${outstanding} units remain unresolved on this transfer`);
+  }
+
+  return prisma.stockRequest.create({
+    data: {
+      type,
+      variantId,
+      godownId,
+      quantity,
+      reasonText: reasonText.trim(),
+      ...(discrepancyReason ? { discrepancyReason } : {}),
+      ...(transferId !== undefined ? { transferId } : {}),
+      note: note.trim(),
+      requestedById: userId,
+    },
+    include: {
+      variant: { include: { product: true } },
+      godown: true,
+      requestedBy: { select: { id: true, name: true } },
+    },
+  });
+}
+
+export async function decideStockRequest(input: {
+  userId: number;
+  requestId: number;
+  decision: "APPROVE" | "REJECT";
+  approvedQuantity?: number;
+  rejectionReason?: string;
+}) {
+  const { userId, requestId, decision, approvedQuantity, rejectionReason } = input;
+  if (!Number.isSafeInteger(requestId) || requestId <= 0) throw new AppError("Invalid request id");
+  if (decision === "REJECT" && !rejectionReason?.trim()) throw new AppError("A rejection reason is required");
+
+  return prisma.$transaction(async (tx) => {
+    const request = await tx.stockRequest.findUnique({ where: { id: requestId } });
+    if (!request) throw new AppError("Stock request not found", 404);
+    if (request.status !== "PENDING") throw new AppError("This request has already been decided", 409);
+    if (request.requestedById === userId) throw new AppError("You cannot approve your own stock request", 403);
+    if (decision === "APPROVE" && request.transferId !== null) {
+      await tx.$queryRaw`SELECT "id" FROM "stock_transfers" WHERE "id" = ${request.transferId} FOR UPDATE`;
+    }
+
+    if (decision === "REJECT") {
+      const changed = await tx.stockRequest.updateMany({
+        where: { id: requestId, status: "PENDING" },
+        data: { status: "REJECTED", decidedById: userId, decidedAt: new Date(), rejectionReason: rejectionReason!.trim() },
+      });
+      if (changed.count !== 1) throw new AppError("This request has already been decided", 409);
+      return tx.stockRequest.findUniqueOrThrow({
+        where: { id: requestId },
+        include: { variant: { include: { product: true } }, godown: true, requestedBy: { select: { id: true, name: true } }, decidedBy: { select: { id: true, name: true } } },
+      });
+    }
+
+    const amount = approvedQuantity ?? request.quantity;
+    if (!Number.isInteger(amount) || amount <= 0 || amount > request.quantity) {
+      throw new AppError("Approved quantity must be positive and cannot exceed the requested quantity");
+    }
+    const changed = await tx.stockRequest.updateMany({
+      where: { id: requestId, status: "PENDING" },
+      data: { status: "APPROVED", decidedById: userId, decidedAt: new Date(), approvedQuantity: amount },
+    });
+    if (changed.count !== 1) throw new AppError("This request has already been decided", 409);
+
+    const current = await tx.stockLevel.findUnique({
+      where: { variantId_godownId: { variantId: request.variantId, godownId: request.godownId } },
+    });
+    const before = current?.quantity ?? 0;
+    let after = before;
+    if (request.type === "ADDITION") {
+      await tx.stockLevel.upsert({
+        where: { variantId_godownId: { variantId: request.variantId, godownId: request.godownId } },
+        update: { quantity: { increment: amount } },
+        create: { variantId: request.variantId, godownId: request.godownId, quantity: amount },
+      });
+      after = before + amount;
+    } else if (request.transferId !== null) {
+      if (request.discrepancyReason !== "MISSING") {
+        throw new AppError("Only missing transfer quantity can be reconciled against a transfer");
+      }
+      const transfer = await tx.stockTransfer.findUnique({ where: { id: request.transferId } });
+      if (!transfer || transfer.variantId !== request.variantId || transfer.toGodownId !== request.godownId) {
+        throw new AppError("The linked transfer no longer matches this request", 409);
+      }
+      const outstanding = transfer.dispatchedQuantity - transfer.receivedQuantity - transfer.writtenOffQuantity;
+      if (amount > outstanding) throw new AppError(`Only ${outstanding} units remain unresolved on this transfer`, 409);
+      const writtenOffQuantity = transfer.writtenOffQuantity + amount;
+      const complete = transfer.receivedQuantity + writtenOffQuantity === transfer.dispatchedQuantity;
+      await tx.stockTransfer.update({
+        where: { id: transfer.id },
+        data: {
+          writtenOffQuantity,
+          status: complete ? "COMPLETED" : transfer.receivedQuantity > 0 ? "PARTIALLY_RECEIVED" : "IN_TRANSIT",
+          ...(complete ? { completedAt: new Date() } : {}),
+        },
+      });
+    } else {
+      const reduced = await tx.stockLevel.updateMany({
+        where: { variantId: request.variantId, godownId: request.godownId, quantity: { gte: amount } },
+        data: { quantity: { decrement: amount } },
+      });
+      if (reduced.count !== 1) throw new AppError(`Cannot approve: only ${before} units are in the godown`, 409);
+      after = before - amount;
+    }
+    await tx.stockRequest.update({ where: { id: requestId }, data: { stockBefore: before, stockAfter: after } });
+    if (request.transferId === null) await tx.stockMovement.create({
+      data: {
+        variantId: request.variantId,
+        godownId: request.godownId,
+        createdById: userId,
+        quantityChange: request.type === "ADDITION" ? amount : -amount,
+        reason: request.type === "ADDITION" ? "RECEIPT" : request.discrepancyReason === "DAMAGE" ? "DAMAGE" : "ADJUSTMENT",
+        note: `${request.reasonText}: ${request.note}`,
+        referenceType: "STOCK_REQUEST",
+        referenceId: String(request.id),
+      },
     });
 
-    // Link both history rows with one transfer ID.
-    const transferId = randomUUID();
-
-    await tx.stockMovement.createMany({
-      data: [
-        {
-          variantId,
-          godownId: fromGodownId,
-          createdById: userId,
-          quantityChange: -quantity,
-          reason: "TRANSFER_OUT",
-          ...(note !== undefined ? { note } : {}),
-          referenceType: "TRANSFER",
-          referenceId: transferId,
-        },
-        {
-          variantId,
-          godownId: toGodownId,
-          createdById: userId,
-          quantityChange: quantity,
-          reason: "TRANSFER_IN",
-          ...(note !== undefined ? { note } : {}),
-          referenceType: "TRANSFER",
-          referenceId: transferId,
-        },
-      ],
+    return tx.stockRequest.findUniqueOrThrow({
+      where: { id: requestId },
+      include: { variant: { include: { product: true } }, godown: true, requestedBy: { select: { id: true, name: true } }, decidedBy: { select: { id: true, name: true } } },
     });
-
-    return { transferId, variantId, fromGodownId, toGodownId, quantity };
   });
 }
 

@@ -1,20 +1,94 @@
 import { Router } from "express";
 import { prisma } from "../../db.js";
-import { requirePermission } from "../../middleware/auth.js";
+import { AppError } from "../../errors.js";
+import { requireAnyPermission, requirePermission } from "../../middleware/auth.js";
 import { validateBody } from "../../middleware/validate.js";
-import { adjustStock, receiveStock, transferStock } from "./stock.service.js";
+import { assertAssignedGodown, isStockAdmin, visibleGodownIds } from "./godownAccess.js";
+import { adjustStock, decideStockRequest, dispatchTransfer, receiveStock, receiveTransfer, submitStockRequest, transferStock } from "./stock.service.js";
 import {
   adjustmentSchema,
   receiptSchema,
+  stockAdditionRequestSchema,
+  stockDiscrepancyRequestSchema,
+  stockRequestDecisionSchema,
+  transferDispatchSchema,
   transferSchema,
+  transferReceiptSchema,
 } from "./stock.schemas.js";
 
 export const stockRouter = Router();
 
+function parsePositiveId(value: unknown, label: string) {
+  const id = Number(value);
+  if (!Number.isSafeInteger(id) || id <= 0) throw new AppError(`Invalid ${label} id`);
+  return id;
+}
+
+stockRouter.post(
+  "/requests/additions",
+  requirePermission("stock.request"),
+  validateBody(stockAdditionRequestSchema),
+  async (req, res) => {
+    await assertAssignedGodown(req.user!, req.body.godownId);
+    const result = await submitStockRequest({ ...req.body, type: "ADDITION", userId: req.user!.id });
+    res.status(201).json(result);
+  },
+);
+
+stockRouter.post(
+  "/requests/discrepancies",
+  requirePermission("stock.request"),
+  validateBody(stockDiscrepancyRequestSchema),
+  async (req, res) => {
+    await assertAssignedGodown(req.user!, req.body.godownId);
+    const result = await submitStockRequest({ ...req.body, type: "DISCREPANCY", userId: req.user!.id });
+    res.status(201).json(result);
+  },
+);
+
+stockRouter.get("/requests", requireAnyPermission("stock.request", "stock.manage"), async (req, res) => {
+  const requests = await prisma.stockRequest.findMany({
+    where: isStockAdmin(req.user!) ? {} : { requestedById: req.user!.id },
+    orderBy: { requestedAt: "desc" },
+    include: {
+      variant: { include: { product: true } },
+      godown: true,
+      requestedBy: { select: { id: true, name: true } },
+      decidedBy: { select: { id: true, name: true } },
+    },
+  });
+  res.json(requests);
+});
+
+stockRouter.post(
+  "/requests/:id/decision",
+  requirePermission("stock.manage"),
+  validateBody(stockRequestDecisionSchema),
+  async (req, res) => {
+    const requestId = parsePositiveId(req.params.id, "request");
+    const result = await decideStockRequest({ ...req.body, requestId, userId: req.user!.id });
+    res.json(result);
+  },
+);
+
+stockRouter.post(
+  "/transfers/:id/dispatch",
+  requirePermission("stock.transfer"),
+  validateBody(transferDispatchSchema),
+  async (req, res) => {
+    const transferId = parsePositiveId(req.params.id, "transfer");
+    const transfer = await prisma.stockTransfer.findUnique({ where: { id: transferId }, select: { fromGodownId: true } });
+    if (!transfer) return res.status(404).json({ error: "Transfer not found" });
+    await assertAssignedGodown(req.user!, transfer.fromGodownId);
+    const result = await dispatchTransfer({ ...req.body, transferId, userId: req.user!.id });
+    res.json(result);
+  },
+);
+
 // POST /api/stock/receipts -> record stock arriving in a godown
 stockRouter.post(
   "/receipts",
-  requirePermission("stock.receive"),
+  requirePermission("stock.manage"),
   validateBody(receiptSchema),
   async (req, res) => {
     const result = await receiveStock({ ...req.body, userId: req.user!.id });
@@ -28,15 +102,53 @@ stockRouter.post(
   requirePermission("stock.transfer"),
   validateBody(transferSchema),
   async (req, res) => {
+    await assertAssignedGodown(req.user!, req.body.fromGodownId);
     const result = await transferStock({ ...req.body, userId: req.user!.id });
     res.status(201).json(result);
+  },
+);
+
+stockRouter.get("/transfers", requireAnyPermission("stock.transfer", "stock.manage"), async (req, res) => {
+  const assigned = isStockAdmin(req.user!) ? null : await visibleGodownIds(req.user!);
+  const transfers = await prisma.stockTransfer.findMany({
+    where: assigned === null
+      ? {}
+      : { OR: [{ requestedById: req.user!.id }, { toGodownId: { in: assigned } }, { fromGodownId: { in: assigned } }] },
+    orderBy: { requestedAt: "desc" },
+    include: {
+      variant: { include: { product: true } },
+      fromGodown: true,
+      toGodown: true,
+      requestedBy: { select: { id: true, name: true } },
+      dispatchedBy: { select: { id: true, name: true } },
+      receipts: { orderBy: { receivedAt: "asc" }, include: { receivedBy: { select: { id: true, name: true } } } },
+    },
+  });
+  res.json(transfers);
+});
+
+stockRouter.post(
+  "/transfers/:id/receipts",
+  requirePermission("stock.transfer"),
+  validateBody(transferReceiptSchema),
+  async (req, res) => {
+    const transferId = parsePositiveId(req.params.id, "transfer");
+    const transfer = await prisma.stockTransfer.findUnique({ where: { id: transferId }, select: { toGodownId: true } });
+    if (!transfer) return res.status(404).json({ error: "Transfer not found" });
+    await assertAssignedGodown(req.user!, transfer.toGodownId);
+    const fullTransfer = await prisma.stockTransfer.findUnique({ where: { id: transferId }, select: { requestedById: true, dispatchedById: true } });
+    if (!isStockAdmin(req.user!) && (fullTransfer?.requestedById === req.user!.id || fullTransfer?.dispatchedById === req.user!.id)) {
+      return res.status(403).json({ error: "The manager who initiated a transfer cannot confirm its receipt" });
+    }
+    const result = await receiveTransfer({ ...req.body, transferId, userId: req.user!.id });
+    res.json(result);
   },
 );
 
 // POST /api/stock/adjustments -> damage or count correction
 stockRouter.post(
   "/adjustments",
-  requirePermission("stock.adjust"),
+  requirePermission("stock.manage"),
   validateBody(adjustmentSchema),
   async (req, res) => {
     const result = await adjustStock({ ...req.body, userId: req.user!.id });
@@ -45,8 +157,10 @@ stockRouter.post(
 );
 
 // GET /api/stock/levels -> current stock, per variant per godown
-stockRouter.get("/levels", requirePermission("stock.view"), async (_req, res) => {
+stockRouter.get("/levels", requirePermission("stock.view"), async (req, res) => {
+  const allowed = await visibleGodownIds(req.user!);
   const levels = await prisma.stockLevel.findMany({
+    where: allowed === null ? {} : { godownId: { in: allowed } },
     include: {
       godown: true,
       variant: { include: { product: true } },
@@ -60,8 +174,10 @@ stockRouter.get("/levels", requirePermission("stock.view"), async (_req, res) =>
 stockRouter.get(
   "/movements",
   requirePermission("stock.view"),
-  async (_req, res) => {
+  async (req, res) => {
+  const allowed = await visibleGodownIds(req.user!);
   const movements = await prisma.stockMovement.findMany({
+    where: allowed === null ? {} : { godownId: { in: allowed } },
     orderBy: { createdAt: "desc" },
     take: 100,
     include: {
@@ -97,8 +213,13 @@ stockRouter.get(
     return res.status(404).json({ error: "Variant not found" });
   }
 
+  const allowed = await visibleGodownIds(req.user!);
+  if (allowed !== null) {
+    variant.stockLevels = variant.stockLevels.filter((level) => allowed.includes(level.godownId));
+  }
+
   const godowns = await prisma.godown.findMany({
-    where: { isActive: true },
+    where: { isActive: true, ...(allowed !== null ? { id: { in: allowed } } : {}) },
     orderBy: { name: "asc" },
   });
 
@@ -156,6 +277,11 @@ stockRouter.get("/summary", requirePermission("stock.view"), async (req, res) =>
   const brandFilterId = brandId ?? undefined;
   const godownFilterId = godownId ?? undefined;
 
+  const allowedGodownIds = await visibleGodownIds(req.user!);
+  if (godownFilterId !== undefined && allowedGodownIds !== null && !allowedGodownIds.includes(godownFilterId)) {
+    return res.status(403).json({ error: "You are not assigned to this godown" });
+  }
+
   const products = await prisma.product.findMany({
     where: {
       isActive: true,
@@ -186,8 +312,8 @@ stockRouter.get("/summary", requirePermission("stock.view"), async (req, res) =>
         orderBy: { id: "asc" },
         include: {
           stockLevels: {
-            ...(godownFilterId !== undefined
-              ? { where: { godownId: godownFilterId } }
+            ...(godownFilterId !== undefined || allowedGodownIds !== null
+              ? { where: { godownId: godownFilterId !== undefined ? godownFilterId : { in: allowedGodownIds ?? [] } } }
               : {}),
             include: { godown: true },
           },

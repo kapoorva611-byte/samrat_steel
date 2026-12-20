@@ -5,6 +5,7 @@ import { useAuth } from "../auth";
 import { formatDate } from "../format";
 import { generatePassword } from "../passwords";
 import type { Role, StaffUser } from "../types";
+import { useGodowns } from "../hooks";
 import Modal from "../components/Modal";
 import { Card, ErrorText, Field, Loading, PageHeader, inputClass, primaryBtn, secondaryBtn } from "../components/ui";
 
@@ -38,18 +39,21 @@ export default function StaffPage() {
   const queryClient = useQueryClient();
   const users = useQuery({ queryKey: ["users"], queryFn: () => api<StaffUser[]>("/users") });
   const roles = useQuery({ queryKey: ["roles"], queryFn: () => api<Role[]>("/roles") });
+  const godowns = useGodowns();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [roleId, setRoleId] = useState("");
+  const [godownIds, setGodownIds] = useState<number[]>([]);
   const [resetFor, setResetFor] = useState<StaffUser | null>(null);
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["users"] });
+  const selectedRole = roles.data?.find((role) => String(role.id) === roleId);
   const create = useMutation({
-    mutationFn: () => api("/users", { method: "POST", body: { name: name.trim(), email: email.trim(), password, roleId: Number(roleId) } }),
-    onSuccess: () => { setName(""); setEmail(""); setPassword(""); refresh(); },
+    mutationFn: () => api("/users", { method: "POST", body: { name: name.trim(), email: email.trim(), password, roleId: Number(roleId), godownIds } }),
+    onSuccess: () => { setName(""); setEmail(""); setPassword(""); setGodownIds([]); refresh(); },
   });
   const update = useMutation({
-    mutationFn: (input: { id: number; body: { isActive?: boolean; roleId?: number } }) => api(`/users/${input.id}`, { method: "PATCH", body: input.body }),
+    mutationFn: (input: { id: number; body: { isActive?: boolean; roleId?: number; godownIds?: number[] } }) => api(`/users/${input.id}`, { method: "PATCH", body: input.body }),
     onSuccess: refresh,
   });
   function submit(e: FormEvent) { e.preventDefault(); create.mutate(); }
@@ -61,7 +65,8 @@ export default function StaffPage() {
         <Field label="Name"><input required value={name} onChange={(e) => setName(e.target.value)} className={inputClass}/></Field>
         <Field label="Email (their login name)"><input required type="email" value={email} onChange={(e) => setEmail(e.target.value)} className={inputClass}/></Field>
         <Field label="Temporary password (10+ characters)"><input required minLength={10} type="text" autoComplete="off" value={password} onChange={(e) => setPassword(e.target.value)} className={inputClass}/></Field>
-        <Field label="Role"><select required value={roleId} onChange={(e) => setRoleId(e.target.value)} className={inputClass}><option value="">Choose a role</option>{roles.data?.map((role) => <option key={role.id} value={role.id}>{role.name}</option>)}</select></Field>
+        <Field label="Role"><select required value={roleId} onChange={(e) => { const next = roles.data?.find((role) => role.id === Number(e.target.value)); setRoleId(e.target.value); if (!next?.permissions.includes("stock.transfer") || next.permissions.includes("stock.manage")) setGodownIds([]); }} className={inputClass}><option value="">Choose a role</option>{roles.data?.map((role) => <option key={role.id} value={role.id}>{role.name}</option>)}</select></Field>
+        {selectedRole?.permissions.includes("stock.transfer") && !selectedRole.permissions.includes("stock.manage") && <Field label="Assigned godowns"><select multiple value={godownIds.map(String)} onChange={(e) => setGodownIds(Array.from(e.currentTarget.selectedOptions, (option) => Number(option.value)))} className={`${inputClass} min-h-24`}>{godowns.data?.map((godown) => <option key={godown.id} value={godown.id}>{godown.name}</option>)}</select><span className="text-xs text-gray-500">Hold Ctrl or Command to choose more than one.</span></Field>}
         <div className="sm:col-span-2"><button type="submit" disabled={create.isPending} className={primaryBtn}>{create.isPending ? "Creating..." : "Create account"}</button><p className="mt-2 text-sm text-gray-500">They will be asked to choose their own password the first time they sign in.</p><ErrorText error={create.error}/></div>
       </form>
     </Card>
@@ -70,7 +75,7 @@ export default function StaffPage() {
         <tbody>{users.data?.map((u) => { const isMe = u.id === me?.id; return <tr key={u.id} className="border-t">
           <td className="py-2 font-medium">{u.name}{isMe && " (you)"}{u.mustChangePassword && <span className="ml-2 rounded-md bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">Must change password</span>}</td>
           <td className="py-2">{u.email}</td>
-          <td className="py-2"><select disabled={isMe} value={u.role.id} onChange={(e) => update.mutate({ id: u.id, body: { roleId: Number(e.target.value) } })} className="rounded border border-gray-300 px-2 py-1">{roles.data?.map((role) => <option key={role.id} value={role.id}>{role.name}</option>)}</select></td>
+          <td className="py-2"><select disabled={isMe} value={u.role.id} onChange={(e) => update.mutate({ id: u.id, body: { roleId: Number(e.target.value) } })} className="rounded border border-gray-300 px-2 py-1">{roles.data?.map((role) => <option key={role.id} value={role.id}>{role.name}</option>)}</select>{u.role.permissions.includes("stock.transfer") && !u.role.permissions.includes("stock.manage") && <select multiple disabled={isMe || update.isPending} aria-label={`Assigned godowns for ${u.name}`} value={u.godownAssignments.map((assignment) => String(assignment.godownId))} onChange={(e) => update.mutate({ id: u.id, body: { godownIds: Array.from(e.currentTarget.selectedOptions, (option) => Number(option.value)) } })} className="mt-2 block min-h-20 rounded border border-gray-300 px-2 py-1">{godowns.data?.map((godown) => <option key={godown.id} value={godown.id}>{godown.name}</option>)}</select>}</td>
           <td className="py-2">{formatDate(u.createdAt)}</td>
           <td className="py-2">{isMe ? <span className="text-green-700">Active</span> : <button className={u.isActive ? "text-red-600 hover:underline" : "text-green-700 hover:underline"} onClick={() => update.mutate({ id: u.id, body: { isActive: !u.isActive } })}>{u.isActive ? "Deactivate" : "Reactivate"}</button>}</td>
           <td className="py-2">{!isMe && <button onClick={() => setResetFor(u)} className="text-green-700 hover:underline">Reset password</button>}</td>
