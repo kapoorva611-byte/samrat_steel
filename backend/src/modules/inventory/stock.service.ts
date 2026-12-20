@@ -241,6 +241,34 @@ export async function submitStockRequest(input: StockRequestInput) {
   });
 }
 
+export async function submitCustomerReturn(input: {
+  userId: number;
+  variantId: number;
+  godownId: number;
+  usableQuantity: number;
+  damagedQuantity: number;
+  reasonText: string;
+  note?: string;
+}) {
+  if (!Number.isSafeInteger(input.variantId) || input.variantId <= 0 || !Number.isSafeInteger(input.godownId) || input.godownId <= 0) {
+    throw new AppError("variantId and godownId must be positive whole numbers");
+  }
+  if (!Number.isInteger(input.usableQuantity) || input.usableQuantity < 0 || !Number.isInteger(input.damagedQuantity) || input.damagedQuantity < 0 || input.usableQuantity + input.damagedQuantity <= 0) {
+    throw new AppError("A customer return must include at least one usable or damaged unit");
+  }
+  if (!input.reasonText.trim()) throw new AppError("A return reason is required");
+  const variant = await prisma.productVariant.findUnique({ where: { id: input.variantId }, select: { id: true } });
+  if (!variant) throw new AppError("Variant not found", 404);
+  return prisma.stockRequest.create({
+    data: {
+      type: "ADDITION", source: "CUSTOMER_RETURN", variantId: input.variantId, godownId: input.godownId,
+      quantity: input.usableQuantity, damagedQuantity: input.damagedQuantity, reasonText: input.reasonText.trim(),
+      note: input.note?.trim() ?? "", requestedById: input.userId,
+    },
+    include: { variant: { include: { product: true } }, godown: true, requestedBy: { select: { id: true, name: true } } },
+  });
+}
+
 export async function decideStockRequest(input: {
   userId: number;
   requestId: number;
@@ -273,9 +301,10 @@ export async function decideStockRequest(input: {
       });
     }
 
+    const isCustomerReturn = request.source === "CUSTOMER_RETURN";
     const amount = approvedQuantity ?? request.quantity;
-    if (!Number.isInteger(amount) || amount <= 0 || amount > request.quantity) {
-      throw new AppError("Approved quantity must be positive and cannot exceed the requested quantity");
+    if (!Number.isInteger(amount) || amount < (isCustomerReturn ? 0 : 1) || amount > request.quantity) {
+      throw new AppError("Approved quantity must be within the requested usable quantity");
     }
     const changed = await tx.stockRequest.updateMany({
       where: { id: requestId, status: "PENDING" },
@@ -288,7 +317,7 @@ export async function decideStockRequest(input: {
     });
     const before = current?.quantity ?? 0;
     let after = before;
-    if (request.type === "ADDITION") {
+    if (request.type === "ADDITION" && amount > 0) {
       await tx.stockLevel.upsert({
         where: { variantId_godownId: { variantId: request.variantId, godownId: request.godownId } },
         update: { quantity: { increment: amount } },
@@ -324,7 +353,7 @@ export async function decideStockRequest(input: {
       after = before - amount;
     }
     await tx.stockRequest.update({ where: { id: requestId }, data: { stockBefore: before, stockAfter: after } });
-    if (request.transferId === null) await tx.stockMovement.create({
+    if (request.transferId === null && amount > 0) await tx.stockMovement.create({
       data: {
         variantId: request.variantId,
         godownId: request.godownId,

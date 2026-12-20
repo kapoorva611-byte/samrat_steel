@@ -3,10 +3,11 @@ import { prisma } from "../../db.js";
 import { AppError } from "../../errors.js";
 import { requireAnyPermission, requirePermission } from "../../middleware/auth.js";
 import { validateBody } from "../../middleware/validate.js";
-import { assertAssignedGodown, isStockAdmin, visibleGodownIds } from "./godownAccess.js";
-import { adjustStock, decideStockRequest, dispatchTransfer, receiveStock, receiveTransfer, submitStockRequest, transferStock } from "./stock.service.js";
+import { assignedGodownIds, assertAssignedGodown, isStockAdmin, visibleGodownIds } from "./godownAccess.js";
+import { adjustStock, decideStockRequest, dispatchTransfer, receiveStock, receiveTransfer, submitCustomerReturn, submitStockRequest, transferStock } from "./stock.service.js";
 import {
   adjustmentSchema,
+  customerReturnSchema,
   receiptSchema,
   stockAdditionRequestSchema,
   stockDiscrepancyRequestSchema,
@@ -46,7 +47,21 @@ stockRouter.post(
   },
 );
 
-stockRouter.get("/requests", requireAnyPermission("stock.request", "stock.manage"), async (req, res) => {
+stockRouter.post("/returns", requirePermission("returns.record"), validateBody(customerReturnSchema), async (req, res) => {
+  let godownId = req.body.godownId;
+  if (godownId === undefined) {
+    if (isStockAdmin(req.user!)) throw new AppError("Choose the return location");
+    const assigned = await assignedGodownIds(req.user!.id);
+    if (assigned.length === 0) throw new AppError("You are not assigned to an active location", 403);
+    if (assigned.length > 1) throw new AppError("Choose which assigned location received the return");
+    godownId = assigned[0];
+  }
+  await assertAssignedGodown(req.user!, godownId);
+  const result = await submitCustomerReturn({ ...req.body, godownId, userId: req.user!.id });
+  res.status(201).json(result);
+});
+
+stockRouter.get("/requests", requireAnyPermission("stock.request", "stock.manage", "returns.record"), async (req, res) => {
   const requests = await prisma.stockRequest.findMany({
     where: isStockAdmin(req.user!) ? {} : { requestedById: req.user!.id },
     orderBy: { requestedAt: "desc" },

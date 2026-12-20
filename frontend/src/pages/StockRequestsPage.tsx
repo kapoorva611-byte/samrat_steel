@@ -19,7 +19,7 @@ function RequestReview({ request, onDecision, busy }: {
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div>
         <p className="font-semibold text-gray-900">{request.type === "ADDITION" ? "Stock addition" : "Stock discrepancy"}: {request.variant.product.name} ({variantLabel(request.variant)})</p>
-        <p className="text-sm text-gray-600">{request.quantity} units · {request.godown.name} · requested by {request.requestedBy.name} · {formatDate(request.requestedAt)}</p>
+        <p className="text-sm text-gray-600">{request.quantity} usable requested{request.source === "CUSTOMER_RETURN" ? ` · ${request.damagedQuantity} damaged recorded · Customer return` : ""} · {request.godown.name} · requested by {request.requestedBy.name} · {formatDate(request.requestedAt)}</p>
         <p className="mt-2 text-sm text-gray-800">{request.reasonText}</p>
         <p className="text-sm text-gray-600">{request.note}</p>
       </div>
@@ -28,9 +28,9 @@ function RequestReview({ request, onDecision, busy }: {
     {request.status === "PENDING" ? <div className="mt-4 border-t border-gray-100 pt-4">
       <p className="mb-2 text-xs text-gray-500">Verify the physical count before approving. Approved quantity may be lower than requested.</p>
       <div className="grid gap-3 sm:grid-cols-[10rem_1fr_auto_auto] sm:items-end">
-        <Field label="Approve units"><input type="number" min="1" max={request.quantity} step="1" value={quantity} onChange={(event) => setQuantity(event.target.value)} className={inputClass}/></Field>
+        <Field label="Approve usable units"><input type="number" min={request.source === "CUSTOMER_RETURN" ? "0" : "1"} max={request.quantity} step="1" value={quantity} onChange={(event) => setQuantity(event.target.value)} className={inputClass}/></Field>
         <Field label="Reason if rejecting"><input value={rejectionReason} onChange={(event) => setRejectionReason(event.target.value)} className={inputClass}/></Field>
-        <button disabled={busy || Number(quantity) < 1 || Number(quantity) > request.quantity} onClick={() => onDecision({ id: request.id, body: { decision: "APPROVE", approvedQuantity: Number(quantity) } })} className={primaryBtn}>Approve count</button>
+        <button disabled={busy || Number(quantity) < (request.source === "CUSTOMER_RETURN" ? 0 : 1) || Number(quantity) > request.quantity} onClick={() => onDecision({ id: request.id, body: { decision: "APPROVE", approvedQuantity: Number(quantity) } })} className={primaryBtn}>Approve count</button>
         <button disabled={busy || !rejectionReason.trim()} onClick={() => onDecision({ id: request.id, body: { decision: "REJECT", rejectionReason: rejectionReason.trim() } })} className={secondaryBtn}>Reject</button>
       </div>
     </div> : <p className="mt-3 border-t border-gray-100 pt-3 text-sm text-gray-600">{request.status === "APPROVED" ? `Approved ${request.approvedQuantity} units by ${request.decidedBy?.name ?? "Admin"}. Stock ${request.stockBefore} → ${request.stockAfter}.` : `Rejected by ${request.decidedBy?.name ?? "Admin"}: ${request.rejectionReason}`}</p>}
@@ -41,6 +41,7 @@ export default function StockRequestsPage() {
   const { can } = useAuth();
   const admin = can("stock.manage");
   const manager = can("stock.request");
+  const canReturn = can("returns.record");
   const client = useQueryClient();
   const [type, setType] = useState<"ADDITION" | "DISCREPANCY">("ADDITION");
   const [variantId, setVariantId] = useState<number | null>(null);
@@ -49,7 +50,11 @@ export default function StockRequestsPage() {
   const [reasonText, setReasonText] = useState("");
   const [discrepancyReason, setDiscrepancyReason] = useState("COUNT_MISMATCH");
   const [note, setNote] = useState("");
-  const requests = useQuery({ queryKey: ["stock-requests"], queryFn: () => api<StockRequest[]>("/stock/requests"), enabled: manager || admin });
+  const [returnUsable, setReturnUsable] = useState("");
+  const [returnDamaged, setReturnDamaged] = useState("");
+  const [returnReason, setReturnReason] = useState("");
+  const [returnNote, setReturnNote] = useState("");
+  const requests = useQuery({ queryKey: ["stock-requests"], queryFn: () => api<StockRequest[]>("/stock/requests"), enabled: manager || admin || canReturn });
   const refresh = () => {
     for (const key of ["stock-requests", "stock-summary", "stock-levels", "dashboard", "movements"]) void client.invalidateQueries({ queryKey: [key] });
   };
@@ -60,11 +65,15 @@ export default function StockRequestsPage() {
     }),
     onSuccess: () => { setVariantId(null); setQuantity(""); setReasonText(""); setNote(""); refresh(); },
   });
+  const submitReturn = useMutation({
+    mutationFn: () => api<StockRequest>("/stock/returns", { method: "POST", body: { variantId, ...(godownId ? { godownId: Number(godownId) } : {}), usableQuantity: Number(returnUsable || 0), damagedQuantity: Number(returnDamaged || 0), reasonText: returnReason.trim(), note: returnNote.trim() || undefined } }),
+    onSuccess: () => { setVariantId(null); setGodownId(""); setReturnUsable(""); setReturnDamaged(""); setReturnReason(""); setReturnNote(""); refresh(); },
+  });
   const decide = useMutation({
     mutationFn: (input: { id: number; body: { decision: "APPROVE"; approvedQuantity: number } | { decision: "REJECT"; rejectionReason: string } }) => api(`/stock/requests/${input.id}/decision`, { method: "POST", body: input.body }),
     onSuccess: refresh,
   });
-  if (!manager && !admin) return <PageHeader title="Stock requests" subtitle="You do not have access to stock requests."/>;
+  if (!manager && !admin && !canReturn) return <PageHeader title="Stock requests" subtitle="You do not have access to stock requests."/>;
   const pending = (requests.data ?? []).filter((request) => request.status === "PENDING");
   const history = (requests.data ?? []).filter((request) => request.status !== "PENDING");
   function submitForm(event: FormEvent) {
@@ -83,6 +92,14 @@ export default function StockRequestsPage() {
         <Field label="Reason"><input required value={reasonText} onChange={(event) => setReasonText(event.target.value)} className={inputClass}/></Field>
         <Field label="Notes"><textarea required value={note} onChange={(event) => setNote(event.target.value)} className={inputClass}/></Field>
         <button disabled={submit.isPending || !variantId || !godownId} className={primaryBtn}>{submit.isPending ? "Submitting..." : "Submit for Admin review"}</button><ErrorText error={submit.error}/>
+      </form>
+    </Card>}
+    {canReturn && <Card><h2 className="mb-4 font-semibold text-gray-900">Record a customer return</h2>
+      <form onSubmit={(event) => { event.preventDefault(); if (variantId && returnReason.trim() && (Number(returnUsable) + Number(returnDamaged) > 0)) submitReturn.mutate(); }} className="space-y-4">
+        <VariantPicker value={variantId} onChange={setVariantId}/><GodownSelect label="Return location" value={godownId} onChange={setGodownId}/>
+        <div className="grid gap-4 sm:grid-cols-2"><Field label="Usable units (pending Admin count)"><input type="number" min="0" step="1" value={returnUsable} onChange={(event) => setReturnUsable(event.target.value)} className={inputClass}/></Field><Field label="Damaged units (recorded separately)"><input type="number" min="0" step="1" value={returnDamaged} onChange={(event) => setReturnDamaged(event.target.value)} className={inputClass}/></Field></div>
+        <Field label="Return reason"><input required value={returnReason} onChange={(event) => setReturnReason(event.target.value)} className={inputClass}/></Field><Field label="Remarks (optional)"><textarea value={returnNote} onChange={(event) => setReturnNote(event.target.value)} className={inputClass}/></Field>
+        <button disabled={submitReturn.isPending || !variantId || !returnReason.trim() || Number(returnUsable) + Number(returnDamaged) <= 0} className={primaryBtn}>{submitReturn.isPending ? "Submitting..." : "Submit return for Admin approval"}</button><ErrorText error={submitReturn.error}/>
       </form>
     </Card>}
     {requests.isLoading && <Loading/>}<ErrorText error={requests.error ?? decide.error}/>

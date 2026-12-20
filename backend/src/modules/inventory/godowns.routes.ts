@@ -10,11 +10,13 @@ export const godownsRouter = Router();
 
 const createSchema = z.object({
   name: z.string().trim().min(1, "Godown name is required").max(80),
+  type: z.enum(["GODOWN", "SHOWROOM"]).default("GODOWN"),
   address: z.string().trim().max(200).optional(),
 });
 
 const updateSchema = z.object({
   name: z.string().trim().min(1, "Godown name is required").max(80).optional(),
+  type: z.enum(["GODOWN", "SHOWROOM"]).optional(),
   address: z.string().trim().max(200).nullable().optional(),
   isActive: z.boolean().optional(),
 });
@@ -85,7 +87,7 @@ godownsRouter.post(
   async (req, res) => {
     await assertNameFree(req.body.name);
     const godown = await prisma.godown.create({
-      data: { name: req.body.name, address: req.body.address || null },
+      data: { name: req.body.name, type: req.body.type, address: req.body.address || null },
     });
     res.status(201).json(godown);
   },
@@ -97,7 +99,7 @@ godownsRouter.patch(
   validateBody(updateSchema),
   async (req, res) => {
     const id = parseId(req.params.id);
-    const { name, address, isActive } = req.body;
+    const { name, type, address, isActive } = req.body;
     if (Object.keys(req.body).length === 0) throw new AppError("Nothing to update");
     if (name !== undefined) await assertNameFree(name, id);
 
@@ -124,6 +126,7 @@ godownsRouter.patch(
       where: { id },
       data: {
         ...(name !== undefined ? { name } : {}),
+        ...(type !== undefined ? { type } : {}),
         ...(address !== undefined ? { address: address || null } : {}),
         ...(isActive !== undefined ? { isActive } : {}),
       },

@@ -15,14 +15,11 @@ export async function assignedGodownIds(userId: number) {
   return assignments.map((assignment) => assignment.godownId);
 }
 
-// Managers see only their assignments. General stock viewers retain the existing
-// company-wide read access; admins also retain access to inactive godowns.
+// Admins see all locations; every other stock viewer is limited to their
+// assignments, including read-only staff without request/transfer permissions.
 export async function visibleGodownIds(user: AccessUser): Promise<number[] | null> {
   if (isStockAdmin(user)) return null;
-  if (user.permissions.includes("stock.transfer") || user.permissions.includes("stock.request")) {
-    return assignedGodownIds(user.id);
-  }
-  return null;
+  return assignedGodownIds(user.id);
 }
 
 export async function assertAssignedGodown(user: AccessUser, godownId: number) {

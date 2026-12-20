@@ -1,7 +1,7 @@
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { prisma } from "../../db.js";
 import { createFixture, levelOf, resetDb } from "../../tests/helpers.js";
-import { decideStockRequest, receiveStock, submitStockRequest } from "./stock.service.js";
+import { decideStockRequest, receiveStock, submitCustomerReturn, submitStockRequest } from "./stock.service.js";
 
 let fixture: Awaited<ReturnType<typeof createFixture>>;
 let adminId: number;
@@ -71,5 +71,39 @@ describe("stock approval requests", () => {
     const unchanged = await prisma.stockRequest.findUniqueOrThrow({ where: { id: request.id } });
     expect(unchanged.status).toBe("PENDING");
     expect(await levelOf(fixture.variantId, fixture.mainId)).toBe(20);
+  });
+
+  it("keeps customer returns pending and adds only Admin-approved usable units", async () => {
+    const request = await submitCustomerReturn({
+      userId: fixture.userId,
+      variantId: fixture.variantId,
+      godownId: fixture.mainId,
+      usableQuantity: 4,
+      damagedQuantity: 2,
+      reasonText: "Customer returned damaged packaging",
+      note: "Two units are not usable",
+    });
+    expect(request).toMatchObject({ source: "CUSTOMER_RETURN", quantity: 4, damagedQuantity: 2, status: "PENDING" });
+    expect(await levelOf(fixture.variantId, fixture.mainId)).toBe(20);
+
+    const approved = await decideStockRequest({ userId: adminId, requestId: request.id, decision: "APPROVE", approvedQuantity: 3 });
+    expect(approved).toMatchObject({ source: "CUSTOMER_RETURN", quantity: 4, damagedQuantity: 2, approvedQuantity: 3, stockBefore: 20, stockAfter: 23 });
+    expect(await levelOf(fixture.variantId, fixture.mainId)).toBe(23);
+    expect((await prisma.stockMovement.findFirstOrThrow({ where: { referenceId: String(request.id) } })).quantityChange).toBe(3);
+  });
+
+  it("records damaged-only customer returns without adding usable stock", async () => {
+    const request = await submitCustomerReturn({
+      userId: fixture.userId,
+      variantId: fixture.variantId,
+      godownId: fixture.mainId,
+      usableQuantity: 0,
+      damagedQuantity: 2,
+      reasonText: "Customer return arrived damaged",
+    });
+    const approved = await decideStockRequest({ userId: adminId, requestId: request.id, decision: "APPROVE", approvedQuantity: 0 });
+    expect(approved).toMatchObject({ status: "APPROVED", approvedQuantity: 0, damagedQuantity: 2, stockBefore: 20, stockAfter: 20 });
+    expect(await levelOf(fixture.variantId, fixture.mainId)).toBe(20);
+    expect(await prisma.stockMovement.count({ where: { referenceId: String(request.id) } })).toBe(0);
   });
 });

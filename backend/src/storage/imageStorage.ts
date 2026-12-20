@@ -11,11 +11,16 @@ function objectStore() {
   const endpoint = process.env.OBJECT_STORAGE_ENDPOINT;
   const bucket = process.env.OBJECT_STORAGE_BUCKET;
   if (!endpoint || !bucket) return null;
+  const accessKeyId = process.env.OBJECT_STORAGE_ACCESS_KEY;
+  const secretAccessKey = process.env.OBJECT_STORAGE_SECRET_KEY;
+  if (Boolean(accessKeyId) !== Boolean(secretAccessKey)) {
+    throw new Error("Set both OBJECT_STORAGE_ACCESS_KEY and OBJECT_STORAGE_SECRET_KEY, or leave both unset to use the AWS credential provider chain");
+  }
   s3 ??= new S3Client({
     endpoint,
     region: process.env.OBJECT_STORAGE_REGION ?? "us-east-1",
     forcePathStyle: process.env.OBJECT_STORAGE_FORCE_PATH_STYLE !== "false",
-    credentials: { accessKeyId: process.env.OBJECT_STORAGE_ACCESS_KEY ?? "minioadmin", secretAccessKey: process.env.OBJECT_STORAGE_SECRET_KEY ?? "minioadmin" },
+    ...(accessKeyId && secretAccessKey ? { credentials: { accessKeyId, secretAccessKey } } : {}),
   });
   return { s3, bucket };
 }

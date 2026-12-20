@@ -121,6 +121,7 @@ enum ManufacturerAvailability {
 model Godown {
   id        Int      @id @default(autoincrement())
   name      String   @unique
+  type      LocationType @default(GODOWN)
   address   String?
   isActive  Boolean  @default(true)
   createdAt DateTime @default(now())
@@ -199,6 +200,16 @@ enum StockRequestStatus {
   REJECTED
 }
 
+enum StockRequestSource {
+  MANUAL
+  CUSTOMER_RETURN
+}
+
+enum LocationType {
+  GODOWN
+  SHOWROOM
+}
+
 enum StockDiscrepancyReason {
   DAMAGE
   MISSING
@@ -209,10 +220,12 @@ enum StockDiscrepancyReason {
 model StockRequest {
   id                Int                     @id @default(autoincrement())
   type              StockRequestType
+  source            StockRequestSource      @default(MANUAL)
   status            StockRequestStatus      @default(PENDING)
   variantId         Int
   godownId          Int
   quantity          Int
+  damagedQuantity   Int                     @default(0)
   reasonText        String
   discrepancyReason StockDiscrepancyReason?
   transferId        Int?

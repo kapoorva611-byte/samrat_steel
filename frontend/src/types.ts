@@ -11,7 +11,7 @@ export type BrandColour = {
   sourceNote: string | null;
 };
 export type Category = { id: number; name: string };
-export type Godown = { id: number; name: string; address: string | null; isActive: boolean };
+export type Godown = { id: number; name: string; type: "GODOWN" | "SHOWROOM"; address: string | null; isActive: boolean };
 
 export type Dimensions = {
   height?: number;
@@ -77,10 +77,12 @@ export type Movement = {
 export type StockRequest = {
   id: number;
   type: "ADDITION" | "DISCREPANCY";
+  source: "MANUAL" | "CUSTOMER_RETURN";
   status: "PENDING" | "APPROVED" | "REJECTED";
   variantId: number;
   godownId: number;
   quantity: number;
+  damagedQuantity: number;
   reasonText: string;
   discrepancyReason: "DAMAGE" | "MISSING" | "COUNT_MISMATCH" | "OTHER" | null;
   note: string;

@@ -3,8 +3,8 @@ import bcrypt from "bcryptjs";
 import { prisma } from "../db.js";
 import { PERMISSIONS } from "../auth/permissions.js";
 
-const VIEW_ONLY_PERMISSIONS = ["catalogue.view", "stock.view"];
-const GODOWN_MANAGER_PERMISSIONS = [...VIEW_ONLY_PERMISSIONS, "stock.request", "stock.transfer"];
+const BILLING_STAFF_PERMISSIONS = ["catalogue.view", "stock.view", "returns.record"];
+const GODOWN_MANAGER_PERMISSIONS = [...BILLING_STAFF_PERMISSIONS, "stock.request", "stock.transfer"];
 
 async function main() {
   const email = process.env.ADMIN_EMAIL?.trim().toLowerCase();
@@ -24,10 +24,10 @@ async function main() {
 
   await prisma.role.upsert({
     where: { name: "Billing Staff" },
-    update: { permissions: VIEW_ONLY_PERMISSIONS },
+    update: { permissions: BILLING_STAFF_PERMISSIONS },
     create: {
       name: "Billing Staff",
-      permissions: VIEW_ONLY_PERMISSIONS,
+      permissions: BILLING_STAFF_PERMISSIONS,
     },
   });
 

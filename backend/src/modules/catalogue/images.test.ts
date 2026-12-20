@@ -4,7 +4,7 @@ import request from "supertest";
 import sharp from "sharp";
 import { app } from "../../app.js";
 import { prisma } from "../../db.js";
-import { imagePath } from "../../storage/imageStorage.js";
+import { imagePath, saveObject } from "../../storage/imageStorage.js";
 import { resetDb } from "../../tests/helpers.js";
 import { loginWith } from "../../tests/login.js";
 
@@ -34,6 +34,27 @@ afterAll(async () => {
 });
 
 describe("product photos (unchanged behaviour)", () => {
+  it("does not use hard-coded credentials when object storage credentials are incomplete", async () => {
+    const previous = {
+      endpoint: process.env.OBJECT_STORAGE_ENDPOINT,
+      bucket: process.env.OBJECT_STORAGE_BUCKET,
+      access: process.env.OBJECT_STORAGE_ACCESS_KEY,
+      secret: process.env.OBJECT_STORAGE_SECRET_KEY,
+    };
+    process.env.OBJECT_STORAGE_ENDPOINT = "http://127.0.0.1:9000";
+    process.env.OBJECT_STORAGE_BUCKET = "audit-bucket";
+    process.env.OBJECT_STORAGE_ACCESS_KEY = "configured-access-key";
+    delete process.env.OBJECT_STORAGE_SECRET_KEY;
+    try {
+      await expect(saveObject("audit-object", Buffer.from("test"), "text/plain")).rejects.toThrow("Set both OBJECT_STORAGE_ACCESS_KEY and OBJECT_STORAGE_SECRET_KEY");
+    } finally {
+      if (previous.endpoint === undefined) delete process.env.OBJECT_STORAGE_ENDPOINT; else process.env.OBJECT_STORAGE_ENDPOINT = previous.endpoint;
+      if (previous.bucket === undefined) delete process.env.OBJECT_STORAGE_BUCKET; else process.env.OBJECT_STORAGE_BUCKET = previous.bucket;
+      if (previous.access === undefined) delete process.env.OBJECT_STORAGE_ACCESS_KEY; else process.env.OBJECT_STORAGE_ACCESS_KEY = previous.access;
+      if (previous.secret === undefined) delete process.env.OBJECT_STORAGE_SECRET_KEY; else process.env.OBJECT_STORAGE_SECRET_KEY = previous.secret;
+    }
+  });
+
   it("saves a thumbnail and a larger copy, and makes the first photo the main one", async () => {
     const agent = await loginWith(["catalogue.manage", "catalogue.view"]);
     const res = await agent.post(`/api/products/${productId}/images`).field("sourceNote", "Own photo").attach("images", await photo(), "front.png").expect(201);

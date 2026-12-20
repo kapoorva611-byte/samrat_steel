@@ -34,7 +34,7 @@ const updateUserSchema = z
     roleId: z.number().int().positive().optional(),
     godownIds: z.array(z.number().int().positive()).max(100).refine((ids) => new Set(ids).size === ids.length, "Godowns must not be repeated").optional(),
   })
-  .refine((data) => data.isActive !== undefined || data.roleId !== undefined, {
+  .refine((data) => data.isActive !== undefined || data.roleId !== undefined || data.godownIds !== undefined, {
     message: "At least one field is required",
   });
 
@@ -46,8 +46,8 @@ async function validateGodownAssignments(roleId: number, godownIds: number[]) {
   if (godownIds.length === 0) return;
   const role = await prisma.role.findUnique({ where: { id: roleId }, select: { permissions: true } });
   if (!role) throw new AppError("Role not found", 404);
-  if (!role.permissions.includes("stock.transfer") || role.permissions.includes("stock.manage")) {
-    throw new AppError("Only a Godown Manager can be assigned godowns");
+  if (role.permissions.includes("stock.manage") || !["stock.transfer", "stock.request", "returns.record"].some((permission) => role.permissions.includes(permission))) {
+    throw new AppError("Only staff with location-scoped operational permissions can be assigned locations");
   }
   const active = await prisma.godown.findMany({ where: { id: { in: godownIds }, isActive: true }, select: { id: true } });
   if (active.length !== new Set(godownIds).size) throw new AppError("Choose existing active godowns");
@@ -149,7 +149,7 @@ usersRouter.patch(
             data: [...new Set(body.godownIds)].map((godownId) => ({ userId: id, godownId, assignedById: req.user!.id })),
           });
         }
-      } else if (body.roleId !== undefined && (!targetRole.permissions.includes("stock.transfer") || targetRole.permissions.includes("stock.manage"))) {
+      } else if (body.roleId !== undefined && (targetRole.permissions.includes("stock.manage") || !["stock.transfer", "stock.request", "returns.record"].some((permission) => targetRole.permissions.includes(permission)))) {
         await tx.godownAssignment.deleteMany({ where: { userId: id } });
       }
       return tx.user.findUniqueOrThrow({ where: { id: updated.id }, select: userSelect });

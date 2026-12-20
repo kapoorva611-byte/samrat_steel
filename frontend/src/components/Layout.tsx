@@ -11,7 +11,7 @@ const sections: { title: string; items: NavItem[] }[] = [
   { title: "Inventory", items: [
     { to: "/stock", label: "Stock overview", icon: Warehouse, any: ["stock.view"] },
     { to: "/godowns", label: "Godowns", icon: MapPin, any: ["godowns.manage"] },
-    { to: "/stock/requests", label: "Stock requests", icon: History, any: ["stock.request", "stock.manage"] },
+    { to: "/stock/requests", label: "Stock requests", icon: History, any: ["stock.request", "stock.manage", "returns.record"] },
     { to: "/stock/actions", label: "Stock changes", icon: ArrowLeftRight, any: ["stock.manage", "stock.transfer"] },
     { to: "/purchases", label: "Purchases & receipts", icon: FileText, any: ["purchases.manage", "stock.request", "stock.manage"] },
     { to: "/movements", label: "Movement history", icon: History, any: ["stock.view"] },

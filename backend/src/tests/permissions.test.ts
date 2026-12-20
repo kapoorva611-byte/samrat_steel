@@ -29,6 +29,27 @@ describe("access control", () => {
     await request(app).get("/api/stock/levels").expect(401);
   });
 
+  it("limits read-only staff to assigned locations across stock endpoints", async () => {
+    const user = await prisma.user.findUniqueOrThrow({ where: { email: "staff@example.com" } });
+    const brand = await prisma.brand.create({ data: { name: "Assigned Brand" } });
+    const category = await prisma.category.create({ data: { name: "Assigned Category" } });
+    const product = await prisma.product.create({ data: { name: "Assigned Chair", brandId: brand.id, categoryId: category.id, variants: { create: { sku: "ASSIGNED-CHAIR" } } }, include: { variants: true } });
+    const assigned = await prisma.godown.create({ data: { name: "Staff Showroom", type: "SHOWROOM" } });
+    const restricted = await prisma.godown.create({ data: { name: "Private Godown" } });
+    await prisma.stockLevel.createMany({ data: [
+      { variantId: product.variants[0]!.id, godownId: assigned.id, quantity: 7 },
+      { variantId: product.variants[0]!.id, godownId: restricted.id, quantity: 21 },
+    ] });
+    await prisma.godownAssignment.create({ data: { userId: user.id, godownId: assigned.id } });
+    const agent = request.agent(app);
+    await agent.post("/api/auth/login").send({ email: "staff@example.com", password: "staff-password-123" }).expect(200);
+    expect((await agent.get("/api/godowns").expect(200)).body.map((location: { id: number }) => location.id)).toEqual([assigned.id]);
+    expect((await agent.get("/api/stock/levels").expect(200)).body.map((level: { godownId: number }) => level.godownId)).toEqual([assigned.id]);
+    const availability = await agent.get(`/api/stock/availability/${product.variants[0]!.id}`).expect(200);
+    expect(availability.body).toMatchObject({ total: 7, godowns: [{ godownId: assigned.id, quantity: 7 }] });
+    await agent.get(`/api/stock/summary?godownId=${restricted.id}`).expect(403);
+  });
+
   it("lets view-only staff see stock but blocks every stock change", async () => {
     const agent = request.agent(app);
 
@@ -52,6 +73,27 @@ describe("access control", () => {
       .expect(403);
     await agent.get("/api/stock/requests").expect(403);
     await agent.get("/api/users").expect(403);
+    await agent.post("/api/products").send({}).expect(403);
+    await agent.post("/api/stock/returns").send({}).expect(403);
+  });
+
+  it("allows assigned staff to submit a return but prevents cross-location access and stock approval", async () => {
+    const returnRole = await prisma.role.create({ data: { name: "Returns Staff", permissions: ["catalogue.view", "stock.view", "returns.record"] } });
+    const user = await prisma.user.update({ where: { email: "staff@example.com" }, data: { roleId: returnRole.id } });
+    const brand = await prisma.brand.create({ data: { name: "Nilkamal" } });
+    const category = await prisma.category.create({ data: { name: "Chairs" } });
+    const product = await prisma.product.create({ data: { name: "Chair", brandId: brand.id, categoryId: category.id, variants: { create: { sku: "RETURN-CHAIR" } } }, include: { variants: true } });
+    const assigned = await prisma.godown.create({ data: { name: "Assigned showroom", type: "SHOWROOM" } });
+    const other = await prisma.godown.create({ data: { name: "Other godown" } });
+    await prisma.godownAssignment.create({ data: { userId: user.id, godownId: assigned.id } });
+    const agent = request.agent(app);
+    await agent.post("/api/auth/login").send({ email: "staff@example.com", password: "staff-password-123" }).expect(200);
+    const returned = await agent.post("/api/stock/returns").send({ variantId: product.variants[0]!.id, godownId: assigned.id, usableQuantity: 2, damagedQuantity: 1, reasonText: "Customer changed mind" }).expect(201);
+    expect(returned.body).toMatchObject({ source: "CUSTOMER_RETURN", status: "PENDING", quantity: 2, damagedQuantity: 1, requestedById: user.id, godownId: assigned.id });
+    await agent.post("/api/stock/returns").send({ variantId: product.variants[0]!.id, godownId: other.id, usableQuantity: 1, damagedQuantity: 0, reasonText: "Wrong location" }).expect(403);
+    await agent.post(`/api/stock/requests/${returned.body.id}/decision`).send({ decision: "APPROVE", approvedQuantity: 2 }).expect(403);
+    await agent.post("/api/products").send({}).expect(403);
+    expect(await prisma.stockLevel.count({ where: { variantId: product.variants[0]!.id } })).toBe(0);
   });
 
   it("lets a Godown Manager transfer stock, but not receive or adjust it", async () => {

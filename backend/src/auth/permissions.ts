@@ -3,6 +3,7 @@ export const PERMISSIONS = [
   "catalogue.manage",
   "stock.view",
   "stock.request",
+  "returns.record",
   "stock.manage",
   "stock.transfer",
   "purchases.manage",
