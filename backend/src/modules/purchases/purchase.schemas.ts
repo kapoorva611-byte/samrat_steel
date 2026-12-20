@@ -6,11 +6,28 @@ export const invoiceSchema = z.object({
   supplierId: z.number().int().positive(),
   invoiceNumber: z.string().trim().min(1).max(100),
   invoiceDate: z.string().date().optional(),
+  destinationGodownId: z.number().int().positive(),
   note: z.string().trim().max(1000).optional(),
+  subtotal: z.string().regex(/^\d+(\.\d{1,2})?$/).optional(),
+  taxTotal: z.string().regex(/^\d+(\.\d{1,2})?$/).optional(),
+  discountTotal: z.string().regex(/^\d+(\.\d{1,2})?$/).optional(),
+  invoiceTotal: z.string().regex(/^\d+(\.\d{1,2})?$/).optional(),
   lines: z.array(z.object({
-    variantId: z.number().int().positive(),
-    invoiceQuantity: z.number().int().positive(),
+    lineType: z.enum(["STOCK", "CHARGE"]).default("STOCK"),
+    variantId: z.number().int().positive().optional(),
+    description: z.string().trim().max(500).optional(),
+    supplierProductCode: z.string().trim().max(120).optional(),
+    invoiceQuantity: z.number().int().nonnegative().default(0),
     unitCost: z.string().regex(/^\d+(\.\d{1,2})?$/).optional(),
+    lineSubtotal: z.string().regex(/^\d+(\.\d{1,2})?$/).optional(),
+    taxRate: z.string().regex(/^\d+(\.\d{1,4})?$/).optional(),
+    taxAmount: z.string().regex(/^\d+(\.\d{1,2})?$/).optional(),
+    discountAmount: z.string().regex(/^\d+(\.\d{1,2})?$/).optional(),
+    lineTotal: z.string().regex(/^\d+(\.\d{1,2})?$/).optional(),
+  }).superRefine((line, context) => {
+    if (line.lineType === "STOCK" && (!line.variantId || line.invoiceQuantity <= 0)) context.addIssue({ code: "custom", message: "Stock lines need a matched variant and positive invoice quantity" });
+    if (line.lineType === "CHARGE" && line.variantId !== undefined) context.addIssue({ code: "custom", message: "Non-stock charges cannot be linked to a stock variant" });
+    if (line.lineType === "CHARGE" && !line.description?.trim()) context.addIssue({ code: "custom", message: "Non-stock charges need a description" });
   })).min(1).max(500),
 });
 
@@ -19,12 +36,11 @@ export const goodsReceiptSchema = z.object({
   note: z.string().trim().max(1000).optional(),
   lines: z.array(z.object({
     invoiceLineId: z.number().int().positive(),
-    physicallyReceivedQty: z.number().int().positive(),
-    shortageQty: z.number().int().nonnegative().default(0),
+    usableQty: z.number().int().nonnegative(),
     damagedQty: z.number().int().nonnegative().default(0),
     rejectedQty: z.number().int().nonnegative().default(0),
     note: z.string().trim().max(500).optional(),
-  }).refine((line) => line.damagedQty + line.rejectedQty <= line.physicallyReceivedQty, "Damaged and rejected quantities cannot exceed the physically counted quantity")).min(1).max(500),
+  })).min(1).max(500),
 });
 
 export const goodsReceiptDecisionSchema = z.discriminatedUnion("decision", [
@@ -32,4 +48,9 @@ export const goodsReceiptDecisionSchema = z.discriminatedUnion("decision", [
   z.object({ decision: z.literal("REJECT"), rejectionReason: z.string().trim().min(1).max(500) }),
 ]);
 
-export const invoiceClosureSchema = z.object({ reason: z.string().trim().min(1).max(1000) });
+export const invoiceClosureSchema = z.object({
+  reason: z.string().trim().min(1).max(1000),
+  resolutionType: z.enum(["CREDIT_NOTE", "SHORTAGE_WRITTEN_OFF", "OTHER"]).default("OTHER"),
+  creditNoteNumber: z.string().trim().max(100).optional(),
+  creditAmount: z.string().regex(/^\d+(\.\d{1,2})?$/).optional(),
+});

@@ -19,11 +19,11 @@ afterAll(async () => { await prisma.$disconnect(); });
 describe("purchase invoice and goods receipt reconciliation", () => {
   it("does not add invoice quantities to stock and adds only approved usable physical quantity", async () => {
     const supplier = await createSupplier("Supplier One");
-    const invoice = await createInvoice({ userId: adminId, supplierId: supplier.id, invoiceNumber: "INV-100", lines: [{ variantId: fixture.variantId, invoiceQuantity: 1000 }] });
+    const invoice = await createInvoice({ userId: adminId, supplierId: supplier.id, invoiceNumber: "INV-100", destinationGodownId: fixture.mainId, lines: [{ variantId: fixture.variantId, invoiceQuantity: 1000 }] });
     expect(await levelOf(fixture.variantId, fixture.mainId)).toBe(0);
     const receipt = await submitGoodsReceipt({
       userId: fixture.userId, invoiceId: invoice.id, godownId: fixture.mainId,
-      lines: [{ invoiceLineId: invoice.lines[0]!.id, physicallyReceivedQty: 980, shortageQty: 20, damagedQty: 0, rejectedQty: 0, note: "20 short" }],
+      lines: [{ invoiceLineId: invoice.lines[0]!.id, usableQty: 980, damagedQty: 0, rejectedQty: 0, note: "20 short" }],
     });
     expect(receipt.status).toBe("PENDING");
     expect(await levelOf(fixture.variantId, fixture.mainId)).toBe(0);
@@ -37,12 +37,12 @@ describe("purchase invoice and goods receipt reconciliation", () => {
 
   it("tracks partial deliveries and excludes damaged/rejected quantities from approved stock", async () => {
     const supplier = await createSupplier("Supplier One");
-    const invoice = await createInvoice({ userId: adminId, supplierId: supplier.id, invoiceNumber: "INV-200", lines: [{ variantId: fixture.variantId, invoiceQuantity: 10 }] });
+    const invoice = await createInvoice({ userId: adminId, supplierId: supplier.id, invoiceNumber: "INV-200", destinationGodownId: fixture.mainId, lines: [{ variantId: fixture.variantId, invoiceQuantity: 10 }] });
     const invoiceLineId = invoice.lines[0]!.id;
-    const first = await submitGoodsReceipt({ userId: fixture.userId, invoiceId: invoice.id, godownId: fixture.mainId, lines: [{ invoiceLineId, physicallyReceivedQty: 6, damagedQty: 1, rejectedQty: 1 }] });
+    const first = await submitGoodsReceipt({ userId: fixture.userId, invoiceId: invoice.id, godownId: fixture.mainId, lines: [{ invoiceLineId, usableQty: 4, damagedQty: 1, rejectedQty: 1 }] });
     await decideGoodsReceipt({ userId: adminId, receiptId: first.id, decision: "APPROVE" });
     expect(await levelOf(fixture.variantId, fixture.mainId)).toBe(4);
-    const second = await submitGoodsReceipt({ userId: fixture.userId, invoiceId: invoice.id, godownId: fixture.mainId, lines: [{ invoiceLineId, physicallyReceivedQty: 4, damagedQty: 0, rejectedQty: 0 }] });
+    const second = await submitGoodsReceipt({ userId: fixture.userId, invoiceId: invoice.id, godownId: fixture.mainId, lines: [{ invoiceLineId, usableQty: 4, damagedQty: 0, rejectedQty: 0 }] });
     await decideGoodsReceipt({ userId: adminId, receiptId: second.id, decision: "APPROVE" });
     expect(await levelOf(fixture.variantId, fixture.mainId)).toBe(8);
     expect((await prisma.purchaseInvoice.findUniqueOrThrow({ where: { id: invoice.id } })).status).toBe("RECEIVED");
@@ -50,8 +50,8 @@ describe("purchase invoice and goods receipt reconciliation", () => {
 
   it("prevents duplicate approval from changing stock twice", async () => {
     const supplier = await createSupplier("Supplier One");
-    const invoice = await createInvoice({ userId: adminId, supplierId: supplier.id, invoiceNumber: "INV-300", lines: [{ variantId: fixture.variantId, invoiceQuantity: 4 }] });
-    const receipt = await submitGoodsReceipt({ userId: fixture.userId, invoiceId: invoice.id, godownId: fixture.mainId, lines: [{ invoiceLineId: invoice.lines[0]!.id, physicallyReceivedQty: 4, damagedQty: 0, rejectedQty: 0 }] });
+    const invoice = await createInvoice({ userId: adminId, supplierId: supplier.id, invoiceNumber: "INV-300", destinationGodownId: fixture.mainId, lines: [{ variantId: fixture.variantId, invoiceQuantity: 4 }] });
+    const receipt = await submitGoodsReceipt({ userId: fixture.userId, invoiceId: invoice.id, godownId: fixture.mainId, lines: [{ invoiceLineId: invoice.lines[0]!.id, usableQty: 4, damagedQty: 0, rejectedQty: 0 }] });
     await decideGoodsReceipt({ userId: adminId, receiptId: receipt.id, decision: "APPROVE" });
     await expect(decideGoodsReceipt({ userId: adminId, receiptId: receipt.id, decision: "APPROVE" })).rejects.toThrow("already been decided");
     expect(await levelOf(fixture.variantId, fixture.mainId)).toBe(4);
@@ -59,8 +59,8 @@ describe("purchase invoice and goods receipt reconciliation", () => {
 
   it("requires pending receipts to be decided before outstanding invoice quantities are resolved", async () => {
     const supplier = await createSupplier("Supplier One");
-    const invoice = await createInvoice({ userId: adminId, supplierId: supplier.id, invoiceNumber: "INV-400", lines: [{ variantId: fixture.variantId, invoiceQuantity: 10 }] });
-    const receipt = await submitGoodsReceipt({ userId: fixture.userId, invoiceId: invoice.id, godownId: fixture.mainId, lines: [{ invoiceLineId: invoice.lines[0]!.id, physicallyReceivedQty: 4, damagedQty: 0, rejectedQty: 0 }] });
+    const invoice = await createInvoice({ userId: adminId, supplierId: supplier.id, invoiceNumber: "INV-400", destinationGodownId: fixture.mainId, lines: [{ variantId: fixture.variantId, invoiceQuantity: 10 }] });
+    const receipt = await submitGoodsReceipt({ userId: fixture.userId, invoiceId: invoice.id, godownId: fixture.mainId, lines: [{ invoiceLineId: invoice.lines[0]!.id, usableQty: 4, damagedQty: 0, rejectedQty: 0 }] });
     await expect(closePurchaseInvoice({ userId: adminId, invoiceId: invoice.id, reason: "Supplier credit note" })).rejects.toThrow("pending goods receipts");
     await prisma.goodsReceipt.update({ where: { id: receipt.id }, data: { status: "REJECTED" } });
     const closed = await closePurchaseInvoice({ userId: adminId, invoiceId: invoice.id, reason: "Supplier credit note covers outstanding quantity" });

@@ -92,18 +92,18 @@ describe("access control", () => {
     await agent.post(`/api/stock/transfers/${transfer.body.id}/receipts`).send({ quantity: 2 }).expect(403);
     const supplier = await prisma.supplier.create({ data: { name: "Test Supplier" } });
     const invoice = await prisma.purchaseInvoice.create({
-      data: { supplierId: supplier.id, invoiceNumber: "INV-SECURITY", recordedById: user.id, lines: { create: { variantId: variant.id, invoiceQuantity: 10 } } },
+      data: { supplierId: supplier.id, invoiceNumber: "INV-SECURITY", invoiceNumberNormalized: "inv-security", destinationGodownId: source.id, recordedById: user.id, lines: { create: { variantId: variant.id, invoiceQuantity: 10 } } },
       include: { lines: true },
     });
     await agent.post("/api/purchases/invoices").send({ supplierId: supplier.id, invoiceNumber: "INV-NO", lines: [{ variantId: variant.id, invoiceQuantity: 1 }] }).expect(403);
     const receipt = await agent.post(`/api/purchases/invoices/${invoice.id}/receipts`).send({
       godownId: source.id,
-      lines: [{ invoiceLineId: invoice.lines[0]!.id, physicallyReceivedQty: 3, shortageQty: 1, damagedQty: 0, rejectedQty: 0 }],
+      lines: [{ invoiceLineId: invoice.lines[0]!.id, usableQty: 3, damagedQty: 0, rejectedQty: 0 }],
     }).expect(201);
     expect(receipt.body.status).toBe("PENDING");
     await agent.post(`/api/purchases/invoices/${invoice.id}/receipts`).send({
       godownId: destination.id,
-      lines: [{ invoiceLineId: invoice.lines[0]!.id, physicallyReceivedQty: 1 }],
+      lines: [{ invoiceLineId: invoice.lines[0]!.id, usableQty: 1, damagedQty: 0, rejectedQty: 0 }],
     }).expect(403);
     expect((await prisma.stockLevel.findUniqueOrThrow({ where: { variantId_godownId: { variantId: variant.id, godownId: source.id } } })).quantity).toBe(3);
     const stockRequest = await agent

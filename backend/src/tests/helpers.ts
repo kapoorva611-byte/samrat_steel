@@ -4,7 +4,7 @@ import { assertTestDatabaseUrl } from "./databaseSafety.js";
 export async function resetDb() {
   assertTestDatabaseUrl();
   await prisma.$executeRawUnsafe(
-    `TRUNCATE TABLE "goods_receipt_lines","goods_receipts","purchase_invoice_lines","purchase_invoices","suppliers","stock_transfer_receipts","stock_transfers","stock_requests","godown_assignments","stock_movements","product_images","stock_levels","variant_costs","product_variants","products","brands","categories","godowns","users","roles" RESTART IDENTITY CASCADE`,
+    `TRUNCATE TABLE "purchase_invoice_import_lines","purchase_invoice_imports","purchase_invoice_resolutions","supplier_product_mappings","goods_receipt_lines","goods_receipts","purchase_invoice_lines","purchase_invoices","suppliers","stock_transfer_receipts","stock_transfers","stock_requests","godown_assignments","stock_movements","product_images","stock_levels","variant_costs","product_variants","products","brands","categories","godowns","users","roles" RESTART IDENTITY CASCADE`,
   );
 }
 

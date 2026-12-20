@@ -1,12 +1,17 @@
 import { Router } from "express";
+import { z } from "zod";
 import { prisma } from "../../db.js";
 import { requireAnyPermission, requirePermission } from "../../middleware/auth.js";
 import { validateBody } from "../../middleware/validate.js";
 import { assertAssignedGodown, isStockAdmin, visibleGodownIds } from "../inventory/godownAccess.js";
 import { closePurchaseInvoice, createInvoice, createSupplier, decideGoodsReceipt, submitGoodsReceipt } from "./purchase.service.js";
 import { goodsReceiptDecisionSchema, goodsReceiptSchema, invoiceClosureSchema, invoiceSchema, supplierSchema } from "./purchase.schemas.js";
+import { purchaseImportsRouter } from "./purchaseImports.routes.js";
+import { readObject } from "../../storage/imageStorage.js";
+import { AppError } from "../../errors.js";
 
 export const purchasesRouter = Router();
+purchasesRouter.use("/imports", purchaseImportsRouter);
 
 purchasesRouter.get("/suppliers", requireAnyPermission("purchases.manage", "stock.request"), async (_req, res) => {
   res.json(await prisma.supplier.findMany({ where: { isActive: true }, orderBy: { name: "asc" } }));
@@ -16,13 +21,17 @@ purchasesRouter.post("/suppliers", requirePermission("purchases.manage"), valida
   res.status(201).json(await createSupplier(req.body.name));
 });
 
-purchasesRouter.get("/invoices", requireAnyPermission("purchases.manage", "stock.request"), async (_req, res) => {
+purchasesRouter.get("/invoices", requireAnyPermission("purchases.manage", "stock.request"), async (req, res) => {
+  const allowed = isStockAdmin(req.user!) ? null : await visibleGodownIds(req.user!);
   const invoices = await prisma.purchaseInvoice.findMany({
+    where: allowed === null ? {} : { destinationGodownId: { in: allowed ?? [] } },
     orderBy: { createdAt: "desc" },
     include: {
       supplier: true,
+      destinationGodown: true,
       recordedBy: { select: { id: true, name: true } },
       closedBy: { select: { id: true, name: true } },
+      resolutions: { orderBy: { createdAt: "asc" } },
       lines: { include: { variant: { include: { product: true } }, receiptLines: { where: { goodsReceipt: { status: { in: ["APPROVED", "PENDING"] } } }, select: { physicallyReceivedQty: true, approvedQty: true, damagedQty: true, rejectedQty: true, shortageQty: true, goodsReceipt: { select: { status: true } } } } } },
     },
   });
@@ -33,7 +42,8 @@ purchasesRouter.get("/invoices", requireAnyPermission("purchases.manage", "stock
       approvedPhysicalQuantity: line.receiptLines.filter((receipt) => receipt.goodsReceipt.status === "APPROVED").reduce((total, receipt) => total + receipt.physicallyReceivedQty, 0),
       approvedStockQuantity: line.receiptLines.reduce((total, receipt) => total + (receipt.approvedQty ?? 0), 0),
       pendingPhysicalQuantity: line.receiptLines.filter((receipt) => receipt.goodsReceipt.status === "PENDING").reduce((total, receipt) => total + receipt.physicallyReceivedQty, 0),
-      outstandingQuantity: Math.max(0, line.invoiceQuantity - line.receiptLines.reduce((total, receipt) => total + receipt.physicallyReceivedQty, 0)),
+      resolvedQuantity: invoice.resolutions.filter((resolution) => resolution.invoiceLineId === line.id).reduce((total, resolution) => total + resolution.quantityResolved, 0),
+      outstandingQuantity: Math.max(0, line.invoiceQuantity - line.receiptLines.reduce((total, receipt) => total + receipt.physicallyReceivedQty, 0) - invoice.resolutions.filter((resolution) => resolution.invoiceLineId === line.id).reduce((total, resolution) => total + resolution.quantityResolved, 0)),
       hasDiscrepancy: line.receiptLines.some((receipt) => receipt.shortageQty > 0 || receipt.damagedQty > 0 || receipt.rejectedQty > 0) || line.receiptLines.reduce((total, receipt) => total + receipt.physicallyReceivedQty, 0) < line.invoiceQuantity,
       receiptLines: undefined,
     })),
@@ -44,10 +54,33 @@ purchasesRouter.post("/invoices", requirePermission("purchases.manage"), validat
   res.status(201).json(await createInvoice({ ...req.body, userId: req.user!.id }));
 });
 
+const destinationSchema = z.object({ destinationGodownId: z.number().int().positive() });
+purchasesRouter.patch("/invoices/:id/destination", requirePermission("purchases.manage"), validateBody(destinationSchema), async (req, res) => {
+  const invoiceId = Number(req.params.id); if (!Number.isSafeInteger(invoiceId) || invoiceId <= 0) throw new AppError("Invalid invoice id");
+  const invoice = await prisma.purchaseInvoice.findUnique({ where: { id: invoiceId }, select: { status: true, _count: { select: { receipts: true } } } });
+  if (!invoice) throw new AppError("Purchase invoice not found", 404);
+  if (invoice.status !== "OPEN" || invoice._count.receipts > 0) throw new AppError("Destination cannot change after goods receipts begin", 409);
+  const godown = await prisma.godown.findFirst({ where: { id: req.body.destinationGodownId, isActive: true }, select: { id: true } });
+  if (!godown) throw new AppError("Destination godown not found or inactive", 404);
+  res.json(await prisma.purchaseInvoice.update({ where: { id: invoiceId }, data: { destinationGodownId: godown.id }, include: { supplier: true, destinationGodown: true } }));
+});
+
+purchasesRouter.get("/invoices/:id/document", requireAnyPermission("purchases.manage", "stock.request"), async (req, res) => {
+  const invoiceId = Number(req.params.id); if (!Number.isSafeInteger(invoiceId) || invoiceId <= 0) throw new AppError("Invalid invoice id");
+  const invoice = await prisma.purchaseInvoice.findUnique({ where: { id: invoiceId }, select: { destinationGodownId: true, originalDocumentKey: true, originalDocumentName: true, originalDocumentType: true } });
+  if (!invoice?.originalDocumentKey) throw new AppError("Original invoice document not found", 404);
+  if (!isStockAdmin(req.user!)) {
+    if (invoice.destinationGodownId === null) throw new AppError("This invoice is not assigned to one of your godowns", 403);
+    await assertAssignedGodown(req.user!, invoice.destinationGodownId);
+  }
+  const body = await readObject(invoice.originalDocumentKey);
+  res.set({ "Content-Type": invoice.originalDocumentType ?? "application/octet-stream", "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(invoice.originalDocumentName ?? "invoice")}`, "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" }).send(body);
+});
+
 purchasesRouter.post("/invoices/:id/close", requirePermission("purchases.manage"), validateBody(invoiceClosureSchema), async (req, res) => {
   const invoiceId = Number(req.params.id);
   if (!Number.isSafeInteger(invoiceId) || invoiceId <= 0) return res.status(400).json({ error: "Invalid invoice id" });
-  res.json(await closePurchaseInvoice({ invoiceId, userId: req.user!.id, reason: req.body.reason }));
+  res.json(await closePurchaseInvoice({ invoiceId, userId: req.user!.id, reason: req.body.reason, type: req.body.resolutionType, creditNoteNumber: req.body.creditNoteNumber, creditAmount: req.body.creditAmount }));
 });
 
 purchasesRouter.post("/invoices/:id/receipts", requirePermission("stock.request"), validateBody(goodsReceiptSchema), async (req, res) => {

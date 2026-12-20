@@ -82,6 +82,8 @@ model ProductVariant {
   stockRequests        StockRequest[]
   transfers            StockTransfer[]
   purchaseInvoiceLines PurchaseInvoiceLine[]
+  purchaseInvoiceImportLines PurchaseInvoiceImportLine[]
+  supplierMappings SupplierProductMapping[]
   images               ProductImage[]
   catalogueImportImages CatalogueImportImage[]
 
@@ -130,6 +132,8 @@ model Godown {
   outgoingTransfers StockTransfer[]    @relation("TransferSource")
   incomingTransfers StockTransfer[]    @relation("TransferDestination")
   goodsReceipts     GoodsReceipt[]
+  purchaseInvoices PurchaseInvoice[]
+  purchaseInvoiceImports PurchaseInvoiceImport[]
 
   @@map("godowns")
 }
@@ -280,6 +284,8 @@ model Supplier {
   isActive  Boolean           @default(true)
   createdAt DateTime          @default(now())
   invoices  PurchaseInvoice[]
+  imports PurchaseInvoiceImport[]
+  productMappings SupplierProductMapping[]
 
   @@map("suppliers")
 }
@@ -289,6 +295,31 @@ enum PurchaseInvoiceStatus {
   PARTIALLY_RECEIVED
   RECEIVED
   CLOSED
+}
+
+enum PurchaseInvoiceLineType {
+  STOCK
+  CHARGE
+}
+
+enum PurchaseInvoiceImportStatus {
+  REVIEW
+  IMPORTED
+  REJECTED
+  FAILED
+}
+
+enum PurchaseInvoiceLineMatch {
+  EXACT
+  POSSIBLE
+  UNMATCHED
+  NON_STOCK_CHARGE
+}
+
+enum PurchaseInvoiceResolutionType {
+  CREDIT_NOTE
+  SHORTAGE_WRITTEN_OFF
+  OTHER
 }
 
 enum GoodsReceiptStatus {
@@ -301,7 +332,17 @@ model PurchaseInvoice {
   id            Int                   @id @default(autoincrement())
   supplierId    Int
   invoiceNumber String
+  invoiceNumberNormalized String
   invoiceDate   DateTime?
+  destinationGodownId Int?
+  originalDocumentKey String?
+  originalDocumentName String?
+  originalDocumentType String?
+  subtotal Decimal? @db.Decimal(12, 2)
+  taxTotal Decimal? @db.Decimal(12, 2)
+  discountTotal Decimal? @db.Decimal(12, 2)
+  invoiceTotal Decimal? @db.Decimal(12, 2)
+  extractionData Json?
   status        PurchaseInvoiceStatus @default(OPEN)
   note          String?
   recordedById  Int
@@ -310,12 +351,15 @@ model PurchaseInvoice {
   closedById    Int?
   closureNote   String?
   supplier      Supplier              @relation(fields: [supplierId], references: [id])
+  destinationGodown Godown? @relation(fields: [destinationGodownId], references: [id], onDelete: SetNull)
   recordedBy    User                  @relation("PurchaseInvoiceRecorder", fields: [recordedById], references: [id])
   closedBy      User?                 @relation("PurchaseInvoiceCloser", fields: [closedById], references: [id])
   lines         PurchaseInvoiceLine[]
   receipts      GoodsReceipt[]
+  sourceImport  PurchaseInvoiceImport?
+  resolutions   PurchaseInvoiceResolution[]
 
-  @@unique([supplierId, invoiceNumber])
+  @@unique([supplierId, invoiceNumberNormalized])
   @@index([status, createdAt])
   @@map("purchase_invoices")
 }
@@ -323,15 +367,25 @@ model PurchaseInvoice {
 model PurchaseInvoiceLine {
   id              Int                @id @default(autoincrement())
   invoiceId       Int
-  variantId       Int
-  invoiceQuantity Int
+  lineType        PurchaseInvoiceLineType @default(STOCK)
+  variantId       Int?
+  description     String?
+  supplierProductCode String?
+  invoiceQuantity Int @default(0)
   unitCost        Decimal?           @db.Decimal(12, 2)
+  lineSubtotal    Decimal? @db.Decimal(12, 2)
+  taxRate         Decimal? @db.Decimal(7, 4)
+  taxAmount       Decimal? @db.Decimal(12, 2)
+  discountAmount  Decimal? @db.Decimal(12, 2)
+  lineTotal       Decimal? @db.Decimal(12, 2)
   createdAt       DateTime           @default(now())
   invoice         PurchaseInvoice    @relation(fields: [invoiceId], references: [id])
-  variant         ProductVariant     @relation(fields: [variantId], references: [id])
+  variant         ProductVariant?    @relation(fields: [variantId], references: [id], onDelete: SetNull)
   receiptLines    GoodsReceiptLine[]
+  resolutions     PurchaseInvoiceResolution[]
 
   @@unique([invoiceId, variantId])
+  @@index([invoiceId, lineType])
   @@index([variantId])
   @@map("purchase_invoice_lines")
 }
@@ -363,6 +417,7 @@ model GoodsReceiptLine {
   goodsReceiptId        Int
   invoiceLineId         Int
   physicallyReceivedQty Int
+  usableQty             Int                 @default(0)
   shortageQty           Int                 @default(0)
   damagedQty            Int                 @default(0)
   rejectedQty           Int                 @default(0)
@@ -373,6 +428,104 @@ model GoodsReceiptLine {
 
   @@unique([goodsReceiptId, invoiceLineId])
   @@map("goods_receipt_lines")
+}
+
+model SupplierProductMapping {
+  id                 Int @id @default(autoincrement())
+  supplierId         Int
+  supplierProductCode String
+  variantId          Int
+  createdById        Int?
+  createdAt          DateTime @default(now())
+  supplier           Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  variant            ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  createdBy          User? @relation("SupplierMappingCreator", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@unique([supplierId, supplierProductCode])
+  @@index([variantId])
+  @@map("supplier_product_mappings")
+}
+
+model PurchaseInvoiceImport {
+  id                 Int @id @default(autoincrement())
+  sourceName         String
+  sourceType         String
+  sourceHash         String
+  sourceFileKey      String
+  rawText            String?
+  extractedHeader    Json
+  status             PurchaseInvoiceImportStatus @default(REVIEW)
+  extractionError    String?
+  supplierId         Int?
+  invoiceNumber      String?
+  invoiceDate        DateTime?
+  subtotal           Decimal? @db.Decimal(12, 2)
+  taxTotal           Decimal? @db.Decimal(12, 2)
+  discountTotal      Decimal? @db.Decimal(12, 2)
+  invoiceTotal       Decimal? @db.Decimal(12, 2)
+  destinationGodownId Int?
+  uploadedById       Int
+  reviewedById       Int?
+  uploadedAt         DateTime @default(now())
+  reviewedAt         DateTime?
+  importedInvoiceId  Int? @unique
+  supplier           Supplier? @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  destinationGodown  Godown? @relation(fields: [destinationGodownId], references: [id], onDelete: SetNull)
+  uploadedBy         User @relation("PurchaseInvoiceImportUploader", fields: [uploadedById], references: [id])
+  reviewedBy         User? @relation("PurchaseInvoiceImportReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  importedInvoice    PurchaseInvoice? @relation(fields: [importedInvoiceId], references: [id], onDelete: SetNull)
+  lines              PurchaseInvoiceImportLine[]
+
+  @@index([status, uploadedAt])
+  @@index([sourceHash, uploadedAt])
+  @@map("purchase_invoice_imports")
+}
+
+model PurchaseInvoiceImportLine {
+  id                 Int @id @default(autoincrement())
+  importId           Int
+  rowNumber          Int
+  rawText            String
+  description        String?
+  supplierProductCode String?
+  lineType           PurchaseInvoiceLineType @default(STOCK)
+  matchClass         PurchaseInvoiceLineMatch @default(UNMATCHED)
+  variantId          Int?
+  quantity           Int?
+  unitCost           Decimal? @db.Decimal(12, 2)
+  lineSubtotal       Decimal? @db.Decimal(12, 2)
+  taxRate            Decimal? @db.Decimal(7, 4)
+  taxAmount          Decimal? @db.Decimal(12, 2)
+  discountAmount     Decimal? @db.Decimal(12, 2)
+  lineTotal          Decimal? @db.Decimal(12, 2)
+  reviewedData       Json?
+  importBatch        PurchaseInvoiceImport @relation(fields: [importId], references: [id], onDelete: Cascade)
+  variant            ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+
+  @@unique([importId, rowNumber])
+  @@index([importId, matchClass])
+  @@index([variantId])
+  @@map("purchase_invoice_import_lines")
+}
+
+model PurchaseInvoiceResolution {
+  id                 Int @id @default(autoincrement())
+  invoiceId          Int
+  invoiceLineId      Int?
+  type               PurchaseInvoiceResolutionType
+  quantityResolved   Int @default(0)
+  creditNoteNumber   String?
+  creditAmount       Decimal? @db.Decimal(12, 2)
+  note               String
+  createdById        Int
+  createdAt          DateTime @default(now())
+  invoice            PurchaseInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  invoiceLine        PurchaseInvoiceLine? @relation(fields: [invoiceLineId], references: [id], onDelete: SetNull)
+  createdBy          User @relation("PurchaseInvoiceResolutionCreator", fields: [createdById], references: [id])
+
+  @@index([invoiceId, createdAt])
+  @@index([invoiceLineId])
+  @@map("purchase_invoice_resolutions")
 }
 
 model StockTransferReceipt {
@@ -603,6 +756,10 @@ model User {
   role                     Role                   @relation(fields: [roleId], references: [id])
   stockMovements           StockMovement[]
   productImages            ProductImage[]
+  purchaseInvoiceImportsUploaded PurchaseInvoiceImport[] @relation("PurchaseInvoiceImportUploader")
+  purchaseInvoiceImportsReviewed PurchaseInvoiceImport[] @relation("PurchaseInvoiceImportReviewer")
+  supplierMappingsCreated SupplierProductMapping[] @relation("SupplierMappingCreator")
+  purchaseInvoiceResolutions PurchaseInvoiceResolution[] @relation("PurchaseInvoiceResolutionCreator")
   godownAssignments        GodownAssignment[]     @relation("UserGodownAssignments")
   godownAssignmentsMade    GodownAssignment[]     @relation("GodownAssignmentCreator")
   stockRequestsCreated     StockRequest[]         @relation("StockRequestRequester")
