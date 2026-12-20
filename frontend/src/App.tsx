@@ -16,6 +16,7 @@ import GodownsPage from "./pages/GodownsPage";
 import StockRequestsPage from "./pages/StockRequestsPage";
 import PurchasesPage from "./pages/PurchasesPage";
 import CatalogueImportsPage from "./pages/CatalogueImportsPage";
+import SupplierProfilePage from "./pages/SupplierProfilePage";
 
 export default function App() {
   return (
@@ -39,6 +40,7 @@ export default function App() {
           <Route path="/stock/actions" element={<StockActionsPage />} />
           <Route path="/stock/requests" element={<StockRequestsPage />} />
           <Route path="/purchases" element={<PurchasesPage />} />
+          <Route path="/suppliers/:id" element={<SupplierProfilePage />} />
           <Route element={<RequirePermission permission="godowns.manage" />}>
             <Route path="/godowns" element={<GodownsPage />} />
           </Route>

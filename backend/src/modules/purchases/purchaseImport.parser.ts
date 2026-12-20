@@ -23,6 +23,7 @@ export type ExtractedPurchaseInvoice = {
   taxTotal: string | null;
   discountTotal: string | null;
   invoiceTotal: string | null;
+  supplier: { name: string | null; address: string | null; phone: string | null; email: string | null; gstin: string | null };
   lines: ExtractedPurchaseLine[];
   ocrUsed: boolean;
 };
@@ -55,6 +56,26 @@ function invoiceDate(text: string) {
   if (a > 12) return `${c}-${String(b).padStart(2, "0")}-${String(a).padStart(2, "0")}`;
   if (b > 12) return `${c}-${String(a).padStart(2, "0")}-${String(b).padStart(2, "0")}`;
   return null;
+}
+
+export function extractSupplierDetails(text: string): ExtractedPurchaseInvoice["supplier"] {
+  const stopAtBuyer = text.search(/^\s*(?:bill\s+to|ship\s+to|buyer\s+details|recipient)\b/im);
+  const supplierSection = stopAtBuyer >= 0 ? text.slice(0, stopAtBuyer) : text;
+  const rows = supplierSection.split(/\r?\n/).map((row) => row.trim()).filter(Boolean);
+  const gstin = supplierSection.match(/\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b/i)?.[0]?.toUpperCase() ?? null;
+  const email = supplierSection.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0]?.toLowerCase() ?? null;
+  const phones = [...supplierSection.matchAll(/(?:\+91[\s-]?)?(?:0[\s-]?)?[6-9]\d{4}[\s-]?\d{5}\b/g)].map((match) => match[0].trim());
+  const phone = phones.length === 1 ? phones[0]!.replace(/[\s-]/g, "") : null;
+  const labeledName = supplierSection.match(/(?:supplier|seller|vendor|business)\s*name\s*[:#-]\s*([^\r\n]+)/i)?.[1]?.trim();
+  let name = labeledName || null;
+  if (!name && gstin) {
+    const gstinRow = rows.findIndex((row) => row.toUpperCase().includes(gstin));
+    const candidates = rows.slice(Math.max(0, gstinRow - 5), gstinRow).filter((row) => !/invoice|tax invoice|gstin|phone|mobile|email|address|bill to|ship to/i.test(row) && /[A-Z]{2,}/i.test(row));
+    if (candidates.length === 1) name = candidates[0]!;
+  }
+  const addressMatch = supplierSection.match(/(?:registered\s+)?address\s*[:#-]\s*([^\r\n]+(?:\r?\n(?!\s*(?:gstin|phone|mobile|email|invoice|contact)\b)[^\r\n]+){0,2})/i)?.[1];
+  const address = addressMatch?.replace(/\s*\r?\n\s*/g, ", ").trim() || null;
+  return { name, address, phone, email, gstin };
 }
 
 function parseLines(text: string): ExtractedPurchaseLine[] {
@@ -152,6 +173,7 @@ export async function extractPurchaseInvoice(fileName: string, buffer: Buffer): 
     taxTotal: labeledMoney(text, ["total tax", "tax total", "gst total", "cgst.*?sgst"]),
     discountTotal: labeledMoney(text, ["discount total", "total discount"]),
     invoiceTotal: labeledMoney(text, ["grand total", "invoice total", "total amount", "amount payable"]),
+    supplier: extractSupplierDetails(text),
     lines: parseLines(text),
     ocrUsed,
   };

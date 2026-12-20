@@ -1,8 +1,24 @@
 import { prisma } from "../../db.js";
 import { AppError } from "../../errors.js";
 
-export async function createSupplier(name: string) {
-  return prisma.supplier.create({ data: { name: name.trim() } });
+export async function createSupplier(value: string | { name: string; address?: string | null; phone?: string | null; email?: string | null; gstin?: string | null }) {
+  const input = typeof value === "string" ? { name: value } : value;
+  const name = input.name.trim();
+  const email = input.email?.trim().toLowerCase() || null;
+  const gstin = input.gstin?.trim().toUpperCase() || null;
+  const existing = await prisma.supplier.findFirst({ where: { OR: [
+    { name: { equals: name, mode: "insensitive" } },
+    ...(email ? [{ email: { equals: email, mode: "insensitive" as const } }] : []),
+    ...(gstin ? [{ gstin }] : []),
+    ...(input.phone?.trim() ? [{ phone: input.phone.trim() }] : []),
+  ] }, select: { id: true, name: true } });
+  if (existing) throw new AppError(`Supplier already exists: ${existing.name} (supplier #${existing.id})`, 409);
+  try {
+    return await prisma.supplier.create({ data: { name, address: input.address?.trim() || null, phone: input.phone?.trim() || null, email, gstin } });
+  } catch (error) {
+    if ((error as { code?: string })?.code === "P2002") throw new AppError("A supplier with this name or GSTIN already exists", 409);
+    throw error;
+  }
 }
 
 export async function createInvoice(input: {

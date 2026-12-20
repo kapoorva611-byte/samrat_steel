@@ -281,6 +281,10 @@ model StockTransfer {
 model Supplier {
   id        Int               @id @default(autoincrement())
   name      String            @unique
+  address   String?
+  phone     String?
+  email     String?
+  gstin     String? @unique
   isActive  Boolean           @default(true)
   createdAt DateTime          @default(now())
   invoices  PurchaseInvoice[]

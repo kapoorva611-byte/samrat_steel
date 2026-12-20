@@ -18,7 +18,62 @@ purchasesRouter.get("/suppliers", requireAnyPermission("purchases.manage", "stoc
 });
 
 purchasesRouter.post("/suppliers", requirePermission("purchases.manage"), validateBody(supplierSchema), async (req, res) => {
-  res.status(201).json(await createSupplier(req.body.name));
+  res.status(201).json(await createSupplier(req.body));
+});
+
+purchasesRouter.get("/suppliers/:id", requireAnyPermission("purchases.manage", "stock.request", "stock.view"), async (req, res) => {
+  const supplierId = Number(req.params.id);
+  if (!Number.isSafeInteger(supplierId) || supplierId <= 0) throw new AppError("Invalid supplier id");
+  const allowed = isStockAdmin(req.user!) ? null : await visibleGodownIds(req.user!);
+  const supplier = await prisma.supplier.findUnique({ where: { id: supplierId }, include: {
+    invoices: {
+      where: allowed === null ? {} : { destinationGodownId: { in: allowed ?? [] } },
+      orderBy: [{ invoiceDate: "desc" }, { createdAt: "desc" }],
+      include: {
+        destinationGodown: true,
+        resolutions: { orderBy: { createdAt: "asc" } },
+        lines: {
+          include: {
+            variant: { include: { product: true } },
+            receiptLines: {
+              include: {
+                goodsReceipt: {
+                  include: {
+                    submittedBy: { select: { id: true, name: true } },
+                    decidedBy: { select: { id: true, name: true } },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  } });
+  if (!supplier) throw new AppError("Supplier not found", 404);
+  res.json(supplier);
+});
+
+purchasesRouter.patch("/suppliers/:id", requirePermission("purchases.manage"), validateBody(supplierSchema), async (req, res) => {
+  const supplierId = Number(req.params.id);
+  if (!Number.isSafeInteger(supplierId) || supplierId <= 0) throw new AppError("Invalid supplier id");
+  const existing = await prisma.supplier.findUnique({ where: { id: supplierId }, select: { id: true } });
+  if (!existing) throw new AppError("Supplier not found", 404);
+  const duplicate = await prisma.supplier.findFirst({ where: {
+    id: { not: supplierId },
+    OR: [
+      { name: { equals: req.body.name.trim(), mode: "insensitive" } },
+      ...(req.body.email ? [{ email: { equals: req.body.email.trim(), mode: "insensitive" as const } }] : []),
+      ...(req.body.gstin ? [{ gstin: req.body.gstin.trim().toUpperCase() }] : []),
+    ],
+  }, select: { id: true, name: true } });
+  if (duplicate) throw new AppError(`Supplier details match existing supplier ${duplicate.name} (#${duplicate.id})`, 409);
+  try {
+    res.json(await prisma.supplier.update({ where: { id: supplierId }, data: { ...req.body, ...(req.body.email !== undefined && { email: req.body.email?.trim().toLowerCase() || null }), ...(req.body.gstin !== undefined && { gstin: req.body.gstin?.trim().toUpperCase() || null }) } }));
+  } catch (error) {
+    if ((error as { code?: string })?.code === "P2002") throw new AppError("A supplier with this name or GSTIN already exists", 409);
+    throw error;
+  }
 });
 
 purchasesRouter.get("/invoices", requireAnyPermission("purchases.manage", "stock.request"), async (req, res) => {

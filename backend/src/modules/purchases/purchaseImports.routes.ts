@@ -16,6 +16,7 @@ export const purchaseImportsRouter = Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 30 * 1024 * 1024, files: 1 } });
 
 function stockMatchText(value: string) { return value.trim().toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, ""); }
+function digits(value: string | null | undefined) { return value?.replace(/\D/g, "") ?? ""; }
 
 async function matchLine(supplierId: number | null, line: { description: string | null; supplierProductCode: string | null }) {
   if (/\b(freight|delivery|transport|packing|handling|insurance|installation)\b/i.test(line.description ?? "")) return { lineType: "CHARGE" as const, matchClass: "NON_STOCK_CHARGE" as const, variantId: null };
@@ -54,9 +55,28 @@ purchaseImportsRouter.post("/", requirePermission("purchases.manage"), upload.si
   const batch = await prisma.purchaseInvoiceImport.create({ data: { sourceName: file.originalname, sourceType, sourceHash, sourceFileKey, extractedHeader: {}, uploadedById: req.user!.id } });
   try {
     const extracted = await extractPurchaseInvoice(file.originalname, file.buffer);
-    const suppliers = await prisma.supplier.findMany({ where: { isActive: true }, select: { id: true, name: true } });
+    const suppliers = await prisma.supplier.findMany({ where: { isActive: true }, select: { id: true, name: true, email: true, phone: true, gstin: true } });
     const lowerText = extracted.rawText.toLocaleLowerCase();
-    const supplier = suppliers.sort((a, b) => b.name.length - a.name.length).find((item) => lowerText.includes(item.name.toLocaleLowerCase()));
+    const extractedSupplier = extracted.supplier;
+    let supplierCandidates = extractedSupplier.gstin ? suppliers.filter((item) => item.gstin?.toUpperCase() === extractedSupplier.gstin) : [];
+    let supplierMatchMethod = supplierCandidates.length ? "GSTIN" : null;
+    if (supplierCandidates.length === 0 && extractedSupplier.email) {
+      supplierCandidates = suppliers.filter((item) => item.email?.trim().toLowerCase() === extractedSupplier.email);
+      if (supplierCandidates.length) supplierMatchMethod = "EMAIL";
+    }
+    if (supplierCandidates.length === 0 && digits(extractedSupplier.phone)) {
+      supplierCandidates = suppliers.filter((item) => digits(item.phone) === digits(extractedSupplier.phone));
+      if (supplierCandidates.length) supplierMatchMethod = "PHONE";
+    }
+    if (supplierCandidates.length === 0 && extractedSupplier.name) {
+      supplierCandidates = suppliers.filter((item) => stockMatchText(item.name) === stockMatchText(extractedSupplier.name!));
+      if (supplierCandidates.length) supplierMatchMethod = "NAME";
+    }
+    if (supplierCandidates.length === 0 && !extractedSupplier.name && !extractedSupplier.gstin && !extractedSupplier.email && !extractedSupplier.phone) {
+      supplierCandidates = suppliers.filter((item) => lowerText.includes(item.name.toLocaleLowerCase()));
+      if (supplierCandidates.length) supplierMatchMethod = "NAME_IN_DOCUMENT";
+    }
+    const supplier = supplierCandidates.length === 1 ? supplierCandidates[0] : null;
     const lines: Prisma.PurchaseInvoiceImportLineCreateManyInput[] = [];
     for (const line of extracted.lines) {
       const match = await matchLine(supplier?.id ?? null, line);
@@ -66,7 +86,7 @@ purchaseImportsRouter.post("/", requirePermission("purchases.manage"), upload.si
     await prisma.$transaction(async (tx) => {
       if (lines.length) await tx.purchaseInvoiceImportLine.createMany({ data: lines });
       await tx.purchaseInvoiceImport.update({ where: { id: batch.id }, data: {
-        rawText: extracted.rawText, extractedHeader: { ocrUsed: extracted.ocrUsed, parsedLineCount: extracted.lines.length, extracted: { supplierId: supplier?.id ?? null, invoiceNumber: extracted.invoiceNumber, invoiceDate: extracted.invoiceDate, subtotal: extracted.subtotal, taxTotal: extracted.taxTotal, discountTotal: extracted.discountTotal, invoiceTotal: extracted.invoiceTotal }, revisions: [] },
+        rawText: extracted.rawText, extractedHeader: { ocrUsed: extracted.ocrUsed, parsedLineCount: extracted.lines.length, extracted: { supplier: extractedSupplier, supplierId: supplier?.id ?? null, invoiceNumber: extracted.invoiceNumber, invoiceDate: extracted.invoiceDate, subtotal: extracted.subtotal, taxTotal: extracted.taxTotal, discountTotal: extracted.discountTotal, invoiceTotal: extracted.invoiceTotal }, supplierMatch: { status: supplier ? "MATCHED" : supplierCandidates.length > 1 ? "AMBIGUOUS" : "NEW_OR_UNMATCHED", method: supplierMatchMethod, candidateIds: supplierCandidates.map((item) => item.id) }, revisions: [] },
         supplierId: supplier?.id ?? null, invoiceNumber: extracted.invoiceNumber, invoiceDate: date,
         subtotal: extracted.subtotal, taxTotal: extracted.taxTotal, discountTotal: extracted.discountTotal, invoiceTotal: extracted.invoiceTotal,
       } });

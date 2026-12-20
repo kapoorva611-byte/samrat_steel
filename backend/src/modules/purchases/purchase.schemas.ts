@@ -1,6 +1,12 @@
 import { z } from "zod";
 
-export const supplierSchema = z.object({ name: z.string().trim().min(1).max(160) });
+export const supplierSchema = z.object({
+  name: z.string().trim().min(1).max(160),
+  address: z.string().trim().max(500).nullable().optional(),
+  phone: z.string().trim().max(40).nullable().optional(),
+  email: z.email().trim().max(254).nullable().optional(),
+  gstin: z.string().trim().toUpperCase().regex(/^[0-9A-Z]{15}$/).nullable().optional(),
+});
 
 export const invoiceSchema = z.object({
   supplierId: z.number().int().positive(),

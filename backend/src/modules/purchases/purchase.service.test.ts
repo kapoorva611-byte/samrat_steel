@@ -17,6 +17,12 @@ beforeEach(async () => {
 afterAll(async () => { await prisma.$disconnect(); });
 
 describe("purchase invoice and goods receipt reconciliation", () => {
+  it("prevents duplicate supplier records by case-insensitive name and GSTIN", async () => {
+    await createSupplier({ name: "Acme Furniture", address: "Patna", phone: "9876543210", email: "sales@acme.test", gstin: "10ABCDE1234F1Z5" });
+    await expect(createSupplier({ name: "acme furniture" })).rejects.toThrow("Supplier already exists");
+    await expect(createSupplier({ name: "Another Company", gstin: "10ABCDE1234F1Z5" })).rejects.toThrow("Supplier already exists");
+  });
+
   it("does not add invoice quantities to stock and adds only approved usable physical quantity", async () => {
     const supplier = await createSupplier("Supplier One");
     const invoice = await createInvoice({ userId: adminId, supplierId: supplier.id, invoiceNumber: "INV-100", destinationGodownId: fixture.mainId, lines: [{ variantId: fixture.variantId, invoiceQuantity: 1000 }] });
