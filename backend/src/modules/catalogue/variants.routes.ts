@@ -1,70 +1,56 @@
 import { Router } from "express";
 import { prisma } from "../../db.js";
+import { Prisma } from "../../generated/prisma/client.js";
+import { AppError } from "../../errors.js";
 import { requirePermission } from "../../middleware/auth.js";
+import { validateBody } from "../../middleware/validate.js";
+import { assertDistinctOptions } from "./products.routes.js";
+import { updateVariantSchema } from "./product.schemas.js";
 
 export const variantsRouter = Router();
 
-const PRICE_PATTERN = /^\d+(\.\d{1,2})?$/;
-
-// PATCH /api/variants/:id
-variantsRouter.patch("/:id", requirePermission("catalogue.manage"), async (req, res) => {
+variantsRouter.patch("/:id", requirePermission("catalogue.manage"), validateBody(updateVariantSchema), async (req, res) => {
   const id = Number(req.params.id);
-  if (!Number.isInteger(id)) {
-    return res.status(400).json({ error: "Invalid variant id" });
+  if (!Number.isInteger(id) || id <= 0) throw new AppError("Invalid variant id");
+
+  const b = req.body as ReturnType<typeof updateVariantSchema.parse>;
+  if (Object.keys(b).length === 0) throw new AppError("Nothing to update");
+
+  const current = await prisma.productVariant.findUnique({
+    where: { id },
+    include: { product: { include: { variants: true } } },
+  });
+  if (!current) throw new AppError("Variant not found", 404);
+
+  // The colour and size may not now match another variant of the same product
+  if (b.colourCode !== undefined || b.colour !== undefined || b.size !== undefined) {
+    const next = {
+      colourCode: b.colourCode === undefined ? current.colourCode : b.colourCode,
+      colour: b.colour === undefined ? current.colour : b.colour,
+      size: b.size === undefined ? current.size : b.size,
+    };
+    assertDistinctOptions([next], current.product.variants.filter((v) => v.id !== id));
   }
 
-  const body = req.body ?? {};
-  const data: any = {};
-  if (body.colour !== undefined) data.colour = body.colour;
-  if (body.size !== undefined) data.size = body.size;
-  if (body.isActive !== undefined) {
-    if (typeof body.isActive !== "boolean") {
-      return res.status(400).json({ error: "isActive must be a boolean" });
-    }
-    data.isActive = body.isActive;
+  // A variant that still has stock cannot be switched off
+  if (b.isActive === false) {
+    const withStock = await prisma.stockLevel.count({ where: { variantId: id, quantity: { gt: 0 } } });
+    if (withStock > 0) throw new AppError("Cannot deactivate a variant that still has stock", 409);
   }
 
-  if (body.listPrice !== undefined) {
-    const price = String(body.listPrice);
-    if (!PRICE_PATTERN.test(price)) {
-      return res
-        .status(400)
-        .json({ error: "listPrice must look like 850 or 850.50" });
-    }
-    data.listPrice = price;
-  }
-
-  if (body.reorderLevel !== undefined) {
-    const level = Number(body.reorderLevel);
-    if (!Number.isInteger(level) || level < 0) {
-      return res.status(400).json({ error: "reorderLevel must be 0 or more" });
-    }
-    data.reorderLevel = level;
-  }
-
-  if (Object.keys(data).length === 0) {
-    return res.status(400).json({ error: "Nothing to update" });
-  }
-
-  // A variant with stock cannot be deactivated.
-  if (data.isActive === false) {
-    const withStock = await prisma.stockLevel.count({
-      where: { variantId: id, quantity: { gt: 0 } },
-    });
-    if (withStock > 0) {
-      return res
-        .status(409)
-        .json({ error: "Cannot deactivate a variant that still has stock" });
-    }
-  }
-
-  try {
-    const variant = await prisma.productVariant.update({ where: { id }, data });
-    res.json(variant);
-  } catch (err: any) {
-    if (err.code === "P2025") {
-      return res.status(404).json({ error: "Variant not found" });
-    }
-    throw err;
-  }
+  const variant = await prisma.productVariant.update({
+    where: { id },
+    data: {
+      ...(b.colourCode !== undefined && { colourCode: b.colourCode }),
+      ...(b.colour !== undefined && { colour: b.colour }),
+      ...(b.size !== undefined && { size: b.size }),
+      ...(b.swatchHex !== undefined && { swatchHex: b.swatchHex }),
+      ...(b.dimensions !== undefined && { dimensions: b.dimensions ?? Prisma.DbNull }),
+      ...(b.specifications !== undefined && { specifications: b.specifications ?? Prisma.DbNull }),
+      ...(b.listPrice !== undefined && { listPrice: b.listPrice }),
+      ...(b.reorderLevel !== undefined && { reorderLevel: b.reorderLevel }),
+      ...(b.isActive !== undefined && { isActive: b.isActive }),
+    },
+  });
+  res.json(variant);
 });

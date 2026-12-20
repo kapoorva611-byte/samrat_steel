@@ -2,9 +2,10 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../api";
 import { variantLabel } from "../format";
-import { pickImageId } from "../images";
+import { pickImageId, sampleImageId } from "../images";
 import type { ProductList } from "../types";
 import { Field, inputClass, secondaryBtn } from "./ui";
+import Swatch from "./Swatch";
 import Thumb from "./Thumb";
 
 type Option = {
@@ -14,7 +15,15 @@ type Option = {
   label: string;
   sku: string;
   imageId: number | null;
+  colourCode: string | null;
+  swatchHex: string | null;
+  colour: string | null;
+  sampleId: number | null;
 };
+
+function OptionSwatch({ o }: { o: Option }) {
+  return <Swatch size="sm" code={o.colourCode} hex={o.swatchHex} name={o.colour} sampleImageId={o.sampleId} />;
+}
 
 export default function VariantPicker({
   value,
@@ -31,17 +40,21 @@ export default function VariantPicker({
     queryFn: () => api<ProductList>(`/products?pageSize=30&search=${encodeURIComponent(search)}`),
   });
 
-  const options: Option[] = (data?.items ?? []).flatMap((product) =>
-    product.variants
-      .filter((variant) => variant.isActive)
-      .map((variant) => ({
-        id: variant.id,
-        product: product.name,
-        brand: product.brand.name,
-        label: variantLabel(variant),
-        sku: variant.sku,
-        imageId: pickImageId(product.images, variant.id),
-      })),
+  const options: Option[] = (data?.items ?? []).flatMap((p) =>
+    p.variants
+      .filter((v) => v.isActive)
+      .map((v) => ({
+        id: v.id,
+        product: p.name,
+        brand: p.brand.name,
+        label: variantLabel(v),
+        sku: v.sku,
+        imageId: pickImageId(p.images, v.id),
+        colourCode: v.colourCode,
+        swatchHex: v.swatchHex,
+        colour: v.colour,
+        sampleId: sampleImageId(p.images, v.id),
+      }))
   );
 
   if (picked && value === picked.id) {
@@ -52,7 +65,8 @@ export default function VariantPicker({
           <Thumb imageId={picked.imageId} size={48} />
           <div className="min-w-0 flex-1">
             <p className="truncate font-medium text-gray-900">{picked.product}</p>
-            <p className="text-sm text-gray-500">
+            <p className="flex items-center gap-2 text-sm text-gray-500">
+              <OptionSwatch o={picked} />
               {picked.brand} · {picked.label} · {picked.sku}
             </p>
           </div>
@@ -76,31 +90,29 @@ export default function VariantPicker({
       <Field label="Find a product">
         <input
           value={search}
-          onChange={(event) => setSearch(event.target.value)}
-          placeholder="Type a name, brand or SKU"
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Name, brand, model code, SKU or colour code"
           className={inputClass}
         />
       </Field>
-
       <ul className="max-h-72 divide-y divide-gray-100 overflow-y-auto rounded-lg border border-gray-200 bg-white">
-        {options.length === 0 && (
-          <li className="px-3 py-4 text-sm text-gray-500">No matching products.</li>
-        )}
-        {options.map((option) => (
-          <li key={option.id}>
+        {options.length === 0 && <li className="px-3 py-4 text-sm text-gray-500">No matching products.</li>}
+        {options.map((o) => (
+          <li key={o.id}>
             <button
               type="button"
               onClick={() => {
-                setPicked(option);
-                onChange(option.id);
+                setPicked(o);
+                onChange(o.id);
               }}
               className="flex w-full items-center gap-3 px-3 py-2 text-left hover:bg-gray-50"
             >
-              <Thumb imageId={option.imageId} size={40} />
+              <Thumb imageId={o.imageId} size={40} />
               <div className="min-w-0">
-                <p className="truncate text-sm font-medium text-gray-900">{option.product}</p>
-                <p className="text-xs text-gray-500">
-                  {option.brand} · {option.label} · {option.sku}
+                <p className="truncate text-sm font-medium text-gray-900">{o.product}</p>
+                <p className="flex items-center gap-2 text-xs text-gray-500">
+                  <OptionSwatch o={o} />
+                  {o.brand} · {o.label} · {o.sku}
                 </p>
               </div>
             </button>

@@ -3,10 +3,10 @@ import { Link } from "react-router-dom";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api";
 import Thumb from "../components/Thumb";
+import { ProductTitle, VariantList } from "../components/ProductParts";
 import { pickImageId } from "../images";
 import { useAuth } from "../auth";
 import { useBrands, useCategories } from "../hooks";
-import { formatMoney, variantLabel } from "../format";
 import type { ProductList } from "../types";
 import { Card, ErrorText, Loading, PageHeader, inputClass, primaryBtn, secondaryBtn } from "../components/ui";
 
@@ -81,10 +81,10 @@ export default function ProductsPage() {
                 {data.items.map((product) => (
                   <tr key={product.id} className="align-top border-t">
                     <td className="py-3 pr-3"><Thumb imageId={pickImageId(product.images)} alt={product.name} /></td>
-                    <td className="py-3 font-medium">{product.name}</td>
+                    <td className="py-3"><ProductTitle product={product} /></td>
                     <td className="py-3">{product.brand.name}</td>
                     <td className="py-3">{product.category.name}</td>
-                    <td className="py-3"><ul className="space-y-1">{product.variants.map((variant) => <li key={variant.id} className={variant.isActive ? "" : "text-gray-400 line-through"}>{variantLabel(variant)} · {variant.sku} · {formatMoney(variant.listPrice)}</li>)}</ul></td>
+                    <td className="py-3"><VariantList product={product} /></td>
                     <td className="whitespace-nowrap py-3">
                       {can("catalogue.manage") && <div className="flex flex-col items-start gap-1">
                         <Link to={`/products/${product.id}/edit`} className="text-green-700 hover:underline">Edit</Link>

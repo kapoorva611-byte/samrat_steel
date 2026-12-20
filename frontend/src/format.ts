@@ -1,5 +1,24 @@
-export function variantLabel(v: { colour: string | null; size: string | null }) {
-  return [v.colour, v.size].filter(Boolean).join(" / ") || "Standard";
+import type { Dimensions } from "./types";
+
+export function variantLabel(v: { colour: string | null; colourCode?: string | null; size: string | null }) {
+  const colour = v.colour
+    ? `${v.colour}${v.colourCode ? ` (${v.colourCode})` : ""}`
+    : v.colourCode
+      ? `Code ${v.colourCode}`
+      : "";
+  return [colour, v.size].filter(Boolean).join(" / ") || "Standard";
+}
+
+export function formatDimensions(dimensions: Dimensions | null | undefined) {
+  if (!dimensions) return "";
+  const labels: [keyof Dimensions, string][] = dimensions.diameter !== undefined
+    ? [["diameter", "Dia"], ["height", "H"], ["seatHeight", "Seat H"]]
+    : [["width", "W"], ["depth", "D"], ["height", "H"], ["length", "L"], ["seatHeight", "Seat H"]];
+  const parts = labels.flatMap(([key, label]) => {
+    const value = dimensions[key];
+    return typeof value === "number" ? [`${label} ${value}`] : [];
+  });
+  return parts.length ? `${parts.join(" · ")} mm` : "";
 }
 
 export function formatDate(iso: string) {

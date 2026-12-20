@@ -201,6 +201,8 @@ stockRouter.get("/summary", requirePermission("stock.view"), async (req, res) =>
       variantId: variant.id,
       sku: variant.sku,
       colour: variant.colour,
+      colourCode: variant.colourCode,
+      swatchHex: variant.swatchHex,
       size: variant.size,
       totalUnits: variant.stockLevels.reduce((sum, level) => sum + level.quantity, 0),
       godowns: variant.stockLevels
@@ -215,6 +217,9 @@ stockRouter.get("/summary", requirePermission("stock.view"), async (req, res) =>
     return {
       productId: product.id,
       name: product.name,
+      modelCode: product.modelCode,
+      series: product.series,
+      dimensions: product.dimensions,
       brand: product.brand.name,
       category: product.category.name,
       images: product.images,

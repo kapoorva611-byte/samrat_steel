@@ -12,6 +12,7 @@ type ImageInfo = {
   id: number;
   productId: number;
   variantId: number | null;
+  kind: "PHOTO" | "COLOUR_SAMPLE";
   isPrimary: boolean;
   position: number;
   sourceNote: string | null;
@@ -87,7 +88,7 @@ export default function ImagesPanel({
     reorder.mutate(list.map((image) => image.id));
   }
 
-  const list = images.data ?? [];
+  const list = (images.data ?? []).filter((image) => image.kind === "PHOTO");
   const activeVariants = variants.filter((variant) => variant.isActive);
   const nameOf = (id: number | null) => {
     const variant = variants.find((item) => item.id === id);
