@@ -315,6 +315,7 @@ productsRouter.patch("/:id", requirePermission("catalogue.manage"), validateBody
       ...(b.dimensions !== undefined && { dimensions: b.dimensions ?? Prisma.DbNull }),
       ...(b.specifications !== undefined && { specifications: b.specifications ?? Prisma.DbNull }),
       ...(b.isActive !== undefined && { isActive: b.isActive }),
+      ...(b.isPublished !== undefined && { isPublished: b.isPublished }),
     },
     include: { brand: true, category: true, variants: { orderBy: { id: "asc" } } },
   });

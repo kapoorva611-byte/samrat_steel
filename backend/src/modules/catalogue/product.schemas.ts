@@ -54,7 +54,7 @@ export const createProductSchema = z.object({
   series: text(80).optional(),
   dimensions: dimensionsSchema.optional(),
   specifications: specificationsSchema.optional(),
-  variants: z.array(variantInputSchema).min(1, "Add at least one variant").max(100),
+  variants: z.array(variantInputSchema).max(100),
 });
 
 export const addVariantsSchema = z.object({
@@ -72,6 +72,7 @@ export const updateProductSchema = z.object({
   dimensions: dimensionsSchema.nullable().optional(),
   specifications: specificationsSchema.nullable().optional(),
   isActive: z.boolean().optional(),
+  isPublished: z.boolean().optional(),
 });
 
 export const updateVariantSchema = z.object({
@@ -83,6 +84,7 @@ export const updateVariantSchema = z.object({
   specifications: specificationsSchema.nullable().optional(),
   listPrice: money.nullable().optional(),
   reorderLevel: z.number().int().min(0).optional(),
+  manufacturerAvailability: z.enum(["UNCONFIRMED", "AVAILABLE", "AVAILABLE_ON_REQUEST", "DISCONTINUED"]).optional(),
   isActive: z.boolean().optional(),
 });
 

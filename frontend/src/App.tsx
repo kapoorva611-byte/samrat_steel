@@ -15,6 +15,7 @@ import AccountPage from "./pages/AccountPage";
 import GodownsPage from "./pages/GodownsPage";
 import StockRequestsPage from "./pages/StockRequestsPage";
 import PurchasesPage from "./pages/PurchasesPage";
+import CatalogueImportsPage from "./pages/CatalogueImportsPage";
 
 export default function App() {
   return (
@@ -29,6 +30,7 @@ export default function App() {
           <Route element={<RequirePermission permission="catalogue.manage" />}>
             <Route path="/products/new" element={<ProductFormPage />} />
             <Route path="/products/:id/edit" element={<ProductEditPage />} />
+            <Route path="/catalogue/imports" element={<CatalogueImportsPage />} />
           </Route>
           <Route element={<RequirePermission permission="stock.view" />}>
             <Route path="/stock" element={<StockPage />} />

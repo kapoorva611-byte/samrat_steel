@@ -7,7 +7,7 @@ import { Prisma } from "../../generated/prisma/client.js";
 import { AppError } from "../../errors.js";
 import { requireAnyPermission, requirePermission } from "../../middleware/auth.js";
 import { validateBody } from "../../middleware/validate.js";
-import { imageDir, imageFileName, removeImage, saveImage } from "../../storage/imageStorage.js";
+import { imageFileName, readImage, removeImage, saveImage } from "../../storage/imageStorage.js";
 import { processImage } from "./image.processing.js";
 
 export const productImagesRouter = Router(); // mounted at /api/products
@@ -27,6 +27,11 @@ const imageSelect = {
   isPrimary: true,
   position: true,
   sourceNote: true,
+  role: true,
+  approvalStatus: true,
+  rightsStatus: true,
+  rightsNote: true,
+  rightsReviewedAt: true,
   createdAt: true,
 } as const;
 
@@ -199,19 +204,12 @@ imageFilesRouter.get("/:id/:size", requireAnyPermission("catalogue.view", "stock
   const image = await prisma.productImage.findUnique({ where: { id }, select: { fileKey: true } });
   if (!image) throw new AppError("Photo not found", 404);
 
-  res.sendFile(
-    imageFileName(image.fileKey, size),
-    {
-      root: imageDir(),
-      headers: {
-        "Cache-Control": "private, max-age=31536000, immutable",
-        "X-Content-Type-Options": "nosniff",
-      },
-    },
-    (err) => {
-      if (err && !res.headersSent) res.status(404).json({ error: "Photo file not found" });
-    }
-  );
+  try {
+    res.set({ "Content-Type": "image/webp", "Cache-Control": "private, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff" });
+    res.send(await readImage(image.fileKey, size));
+  } catch {
+    throw new AppError("Photo file not found", 404);
+  }
 });
 
 const patchSchema = z.object({

@@ -1,13 +1,13 @@
 import { NavLink, Link, Outlet } from "react-router-dom";
 import { useState } from "react";
-import { LayoutDashboard, Package, Warehouse, ArrowLeftRight, History, Users, KeyRound, LogOut, MapPin, FileText, type LucideIcon } from "lucide-react";
+import { LayoutDashboard, Package, Warehouse, ArrowLeftRight, History, Users, KeyRound, LogOut, MapPin, FileText, FileSpreadsheet, type LucideIcon } from "lucide-react";
 import { useAuth } from "../auth";
 import { ConfirmDialog } from "./Modal";
 
 type NavItem = { to: string; label: string; icon: LucideIcon; any: string[] };
 const sections: { title: string; items: NavItem[] }[] = [
   { title: "Overview", items: [{ to: "/", label: "Dashboard", icon: LayoutDashboard, any: [] }] },
-  { title: "Catalogue", items: [{ to: "/products", label: "Products", icon: Package, any: ["catalogue.view"] }] },
+  { title: "Catalogue", items: [{ to: "/products", label: "Products", icon: Package, any: ["catalogue.view"] }, { to: "/catalogue/imports", label: "Manufacturer imports", icon: FileSpreadsheet, any: ["catalogue.manage"] }] },
   { title: "Inventory", items: [
     { to: "/stock", label: "Stock overview", icon: Warehouse, any: ["stock.view"] },
     { to: "/godowns", label: "Godowns", icon: MapPin, any: ["godowns.manage"] },

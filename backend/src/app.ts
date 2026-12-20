@@ -14,6 +14,7 @@ import { authRouter } from "./modules/auth/auth.routes.js";
 import { requireAuth } from "./middleware/auth.js";
 import { rolesRouter, usersRouter } from "./modules/auth/users.routes.js";
 import { purchasesRouter } from "./modules/purchases/purchases.routes.js";
+import { catalogueImportsRouter } from "./modules/catalogue/catalogueImports.routes.js";
 
 export const app = express();
 
@@ -29,6 +30,7 @@ app.use("/api/auth", authRouter);
 app.use("/api/brands", requireAuth, brandsRouter, brandColoursRouter);
 app.use("/api/categories", requireAuth, categoriesRouter);
 app.use("/api/products", requireAuth, productsRouter, productImagesRouter);
+app.use("/api/catalogue-imports", requireAuth, catalogueImportsRouter);
 app.use("/api/images", requireAuth, imageFilesRouter);
 app.use("/api/variants", requireAuth, variantsRouter);
 app.use("/api/godowns", requireAuth, godownsRouter);
