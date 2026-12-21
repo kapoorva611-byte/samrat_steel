@@ -36,8 +36,11 @@ catalogueImportsRouter.post("/", requirePermission("catalogue.manage"), upload.s
   if (!req.file) throw new AppError("Choose a catalogue file");
   const file = req.file;
   const digest = createHash("sha256").update(file.buffer).digest("hex");
-  const previous = await prisma.catalogueImport.findFirst({ where: { sourceHash: digest, status: { in: ["REVIEW", "PARTIALLY_IMPORTED", "COMPLETED"] } }, orderBy: { uploadedAt: "desc" } });
-  if (previous) throw new AppError(`This exact file was already imported for review (import ${previous.id})`, 409);
+  const previous = await prisma.catalogueImport.findFirst({ where: { sourceHash: digest, status: { in: ["REVIEW", "PARTIALLY_IMPORTED", "COMPLETED"] } }, orderBy: { uploadedAt: "desc" }, include: { _count: { select: { rows: true, images: true } } } });
+  if (previous && previous._count.rows > 0) throw new AppError(`This exact file was already imported for review (import ${previous.id})`, 409);
+  if (previous && await prisma.catalogueImportImage.count({ where: { importId: previous.id, reviewStatus: { not: "PENDING" } } }) > 0) {
+    throw new AppError(`This exact file already has reviewed images in import ${previous.id}`, 409);
+  }
   const parsed = await parseCatalogueFileDetailed(file.originalname, file.buffer);
   const grouped = new Map<string, { rowNumber: number; sourceRows: Record<string, string>[]; product: Record<string, string>; variants: Record<string, string>[] }>();
   for (const source of parsed.rows) {
@@ -55,8 +58,8 @@ catalogueImportsRouter.post("/", requirePermission("catalogue.manage"), upload.s
     sourceRows: group.sourceRows,
     extractedData: { ...group.product, variants: group.variants },
   }));
-  const key = `${randomUUID()}-${file.originalname.replace(/[^a-zA-Z0-9._-]/g, "_").slice(-100)}`;
-  await saveObject(key, file.buffer, file.mimetype || "application/octet-stream");
+  const key = previous?.sourceFileKey ?? `${randomUUID()}-${file.originalname.replace(/[^a-zA-Z0-9._-]/g, "_").slice(-100)}`;
+  if (!previous) await saveObject(key, file.buffer, file.mimetype || "application/octet-stream");
   try {
     const [brands, categories, existingProducts] = await Promise.all([
       prisma.brand.findMany({ select: { id: true, name: true } }),
@@ -64,9 +67,9 @@ catalogueImportsRouter.post("/", requirePermission("catalogue.manage"), upload.s
       prisma.product.findMany({ select: { id: true, name: true, modelCode: true, brandId: true, categoryId: true } }),
     ]);
     const byName = (list: { id: number; name: string }[], name?: string) => name ? list.find((item) => item.name.trim().toLowerCase() === name.trim().toLowerCase()) : undefined;
-    const batch = await prisma.catalogueImport.create({ data: {
+    const batchData = {
       sourceName: file.originalname, sourceType: file.mimetype || "application/octet-stream", sourceHash: digest,
-      sourceFileKey: key, uploadedById: req.user!.id,
+      sourceFileKey: key, uploadedById: req.user!.id, status: "REVIEW" as const, uploadError: null,
       rows: { create: rows.map((row) => {
         const extractedData = row.extractedData as Record<string, unknown>;
         const stringField = (field: string) => typeof extractedData[field] === "string" ? extractedData[field] as string : undefined;
@@ -84,9 +87,12 @@ catalogueImportsRouter.post("/", requirePermission("catalogue.manage"), upload.s
           warnings: [!brand && "Brand needs to be created or mapped", !category && "Category needs to be created or mapped", !productName && "Product name missing"].filter(Boolean),
         } };
       }) },
-    }, include: { rows: true } });
+    };
+    const batch = previous
+      ? await prisma.catalogueImport.update({ where: { id: previous.id }, data: batchData, include: { rows: true } })
+      : await prisma.catalogueImport.create({ data: batchData, include: { rows: true } });
     const candidates = await prisma.product.findMany({ include: { brand: true, category: true, variants: true }, take: 5000 });
-    for (const extracted of parsed.images) {
+    for (const extracted of previous?._count.images ? [] : parsed.images) {
       const imageKey = `${randomUUID()}.${extracted.sourceName.split(".").at(-1)?.toLowerCase().replace(/[^a-z0-9]/g, "") || "bin"}`;
       const thumbKey = `${randomUUID()}.webp`;
       const processed = await processImage(extracted.buffer, extracted.sourceName);
@@ -108,7 +114,8 @@ catalogueImportsRouter.post("/", requirePermission("catalogue.manage"), upload.s
     }
     res.status(201).json(batch);
   } catch (error) {
-    const { removeObject } = await import("../../storage/imageStorage.js"); await removeObject(key); throw error;
+    if (!previous) { const { removeObject } = await import("../../storage/imageStorage.js"); await removeObject(key); }
+    throw error;
   }
 });
 

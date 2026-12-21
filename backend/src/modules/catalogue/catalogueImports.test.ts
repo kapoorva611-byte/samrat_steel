@@ -7,6 +7,45 @@ import { loginWith } from "../../tests/login.js";
 import { parseCatalogueFileDetailed } from "./catalogueImport.parser.js";
 import * as XLSX from "xlsx";
 
+function createTextPdf(text: string) {
+  const escaped = text.replaceAll("\\", "\\\\").replaceAll("(", "\\(").replaceAll(")", "\\)");
+  const stream = `BT /F1 12 Tf 72 720 Td (${escaped}) Tj ET`;
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    `<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}\nendstream`,
+  ];
+  let pdf = "%PDF-1.4\n";
+  const offsets = [0];
+  for (const [index, object] of objects.entries()) {
+    offsets.push(Buffer.byteLength(pdf, "latin1"));
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
+  }
+  const xrefOffset = Buffer.byteLength(pdf, "latin1");
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.slice(1).map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`).join("")}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`;
+  return Buffer.from(pdf, "latin1");
+}
+
+function createLinePdf(lines: string[]) {
+  const commands = lines.map((line, index) => `(${line.replaceAll("\\", "\\\\").replaceAll("(", "\\(").replaceAll(")", "\\)")}) Tj${index < lines.length - 1 ? " 0 -14 Td" : ""}`).join(" ");
+  const stream = `BT /F1 12 Tf 72 720 Td ${commands} ET`;
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    `<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}\nendstream`,
+  ];
+  let pdf = "%PDF-1.4\n";
+  const offsets = [0];
+  for (const [index, object] of objects.entries()) { offsets.push(Buffer.byteLength(pdf, "latin1")); pdf += `${index + 1} 0 obj\n${object}\nendobj\n`; }
+  const xrefOffset = Buffer.byteLength(pdf, "latin1");
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.slice(1).map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`).join("")}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`;
+  return Buffer.from(pdf, "latin1");
+}
+
 beforeEach(async () => {
   await resetDb();
   await prisma.brand.create({ data: { name: "Samrat" } });
@@ -25,6 +64,27 @@ describe("manufacturer catalogue imports", () => {
     const parsed = await parseCatalogueFileDetailed("catalogue.xlsx", bytes);
     expect(parsed.rows).toHaveLength(1);
     expect(parsed.rows[0]?.values["Colour Code"]).toBe("0012");
+  });
+
+  it("keeps a PDF review batch and page capture when no product table can be parsed", async () => {
+    const agent = await loginWith(["catalogue.manage"]);
+    const pdf = createTextPdf("A furniture brochure page with a chair model, dimensions, finish options, and descriptive product details, but no column headings or table layout.");
+    const uploaded = await agent.post("/api/catalogue-imports").attach("file", pdf, { filename: "brochure.pdf", contentType: "application/pdf" }).expect(201);
+    const detail = await agent.get(`/api/catalogue-imports/${uploaded.body.id}`).expect(200);
+    expect(detail.body.rows).toHaveLength(0);
+    expect(detail.body.images).toHaveLength(1);
+    expect(detail.body.images[0]).toMatchObject({ reviewStatus: "PENDING", extractionMetadata: { textExtractionMethod: "PDF_TEXT" } });
+    expect(detail.body.images[0].extractionMetadata.extractedText).toContain("furniture brochure page");
+    await agent.get(`/api/catalogue-imports/${uploaded.body.id}/images/${detail.body.images[0].id}/preview`).expect(200).expect("Content-Type", /image\/webp/);
+  });
+
+  it("extracts clear product headings and nearby specifications from brochure pages", async () => {
+    const pdf = createLinePdf(["Crystal PC", "> Made from premium virgin polycarbonate", "> Unique web design", "W 613 x D 610 x H 804", "Available Colours", "28 49 76", "Crystal PP", "> Crafted from virgin polypropylene", "W 613 x D 610 x H 804"]);
+    const parsed = await parseCatalogueFileDetailed("brochure.pdf", pdf);
+    expect(parsed.rows).toHaveLength(2);
+    expect(parsed.rows[0]?.values["Product Name"]).toBe("Crystal PC");
+    expect(parsed.rows[0]?.values.Description).toContain("W 613 x D 610 x H 804");
+    expect(parsed.rows[1]?.values["Product Name"]).toBe("Crystal PP");
   });
 
   it("reviews and imports a CSV row without publishing it or creating stock history", async () => {

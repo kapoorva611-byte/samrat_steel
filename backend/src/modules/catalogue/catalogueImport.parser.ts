@@ -170,6 +170,28 @@ function parsePdfTable(text: string): TabularRow[] {
   return rowsToObjects(rows, headerIndex + 1);
 }
 
+function parsePdfProductPage(text: string, pageNo: number): TabularRow[] {
+  const lines = text.split(/\r?\n/).map((line) => line.replace(/\s+/g, " ").trim()).filter(Boolean);
+  const noise = /^(?:cmyk|new|launch|available colours?|available colors?|contents?|index|page \d+)$/i;
+  const detail = /^(?:[\u203a>\u2022*-]\s*|(?:w|width)\s*[-:]?\s*\d|(?:h|height)\s*[-:]?\s*\d|(?:d|depth)\s*[-:]?\s*\d|mattress\b|dimensions?\b|available colours?\b|available colors?\b)/i;
+  const validTitle = (line: string) => line.length >= 3 && line.length <= 100 && !noise.test(line) && !detail.test(line) && /[a-z]{2}/i.test(line);
+  const starts = lines.flatMap((line, index) => validTitle(line) && detail.test(lines[index + 1] ?? "") ? [index] : []);
+  if (starts.length === 0) {
+    const titleIndex = lines.findIndex((line) => validTitle(line) && line.split(" ").length <= 8 && (line === line.toUpperCase() || /^[A-Z][\w-]*(?:\s+[A-Z][\w-]*){0,7}$/.test(line)));
+    if (titleIndex >= 0) starts.push(titleIndex);
+  }
+
+  return starts.map((start, index) => {
+    const end = starts[index + 1] ?? lines.length;
+    const name = lines[start]!;
+    const description = lines.slice(start + 1, end).filter((line) => !noise.test(line)).join("\n");
+    return {
+      rowNumber: (pageNo - 1) * 10000 + index + 1,
+      values: { "Product Name": name, ...(description ? { Description: description } : {}) },
+    };
+  });
+}
+
 export async function parseCatalogueFile(fileName: string, buffer: Buffer): Promise<TabularRow[]> {
   const extension = path.extname(fileName).toLowerCase();
   if (extension === ".csv") {
@@ -245,22 +267,37 @@ export async function parseCatalogueFileDetailed(fileName: string, buffer: Buffe
   const document = await getDocument({ data: new Uint8Array(buffer), useSystemFonts: true }).promise;
   const rows: TabularRow[] = [];
   const images: CatalogueExtractedImage[] = [];
-  const worker = await createWorker("eng");
+  let worker: Awaited<ReturnType<typeof createWorker>> | undefined;
   try {
     for (let pageNo = 1; pageNo <= document.numPages; pageNo++) {
       const page = await document.getPage(pageNo);
       const content = await page.getTextContent();
-      let text = content.items.map((item) => "str" in item ? item.str : "").join(" ").trim();
+      let previousY: number | undefined;
+      let text = content.items.map((item) => {
+        if (!("str" in item)) return "";
+        const y = item.transform[5];
+        const newLine = item.hasEOL || (previousY !== undefined && Math.abs(y - previousY) > 2);
+        previousY = y;
+        return `${newLine ? "\n" : " "}${item.str}`;
+      }).join("").trim();
       const viewport = page.getViewport({ scale: 1.5 });
       const canvas = createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
       const context = canvas.getContext("2d");
       await page.render({ canvas: canvas as never, canvasContext: context as never, viewport }).promise;
       const rendered = canvas.toBuffer("image/png");
       let ocrUsed = false;
+      let ocrUnavailable = false;
       if (text.length < 80) {
-        const ocrText = (await worker.recognize(rendered)).data.text.trim();
-        ocrUsed = true;
-        if (ocrText.length > text.length) text = ocrText;
+        try {
+          worker ??= await createWorker("eng");
+          const ocrText = (await worker.recognize(rendered)).data.text.trim();
+          ocrUsed = true;
+          if (ocrText.length > text.length) text = ocrText;
+        } catch {
+          // Keep the page capture and any PDF text for review when the OCR
+          // language data cannot be loaded in this environment.
+          ocrUnavailable = true;
+        }
       }
       let embedded = 0;
       const operators = await page.getOperatorList();
@@ -283,10 +320,18 @@ export async function parseCatalogueFileDetailed(fileName: string, buffer: Buffe
         images.push({ buffer: embeddedCanvas.toBuffer("image/png"), sourceName: `${path.basename(fileName)}-page-${pageNo}-image-${embedded}.png`, mimeType: "image/png", page: pageNo, nearbyText: text, metadata: { page: pageNo, embeddedPdfImage: true, imageIndex: embedded, width, height, ocrUsed } });
       }
       // Keep a page capture as separate layout evidence; it remains unassigned unless identifiers support a match.
-      images.push({ buffer: rendered, sourceName: `${path.basename(fileName)}-page-${pageNo}.png`, mimeType: "image/png", page: pageNo, nearbyText: text, metadata: { page: pageNo, renderedPageCapture: true, embeddedImageCount: embedded, textExtracted: Boolean(content.items.length), ocrUsed } });
-      try { rows.push(...parsePdfTable(text).map((row) => ({ ...row, rowNumber: (pageNo - 1) * 10000 + row.rowNumber }))); } catch { /* retain page image for manual review */ }
+      images.push({ buffer: rendered, sourceName: `${path.basename(fileName)}-page-${pageNo}.png`, mimeType: "image/png", page: pageNo, nearbyText: text, metadata: { page: pageNo, renderedPageCapture: true, embeddedImageCount: embedded, textExtracted: Boolean(text), textExtractionMethod: ocrUsed ? "OCR" : ocrUnavailable ? "OCR_UNAVAILABLE" : "PDF_TEXT", extractedText: text } });
+      try {
+        rows.push(...parsePdfTable(text).map((row) => ({ ...row, rowNumber: (pageNo - 1) * 10000 + row.rowNumber })));
+      } catch {
+        // Brochure/slide layouts do not have a header row. Preserve only text
+        // that looks like a printed product heading and keep it for review.
+        rows.push(...parsePdfProductPage(text, pageNo));
+      }
     }
-  } finally { await worker.terminate(); }
-  if (!rows.length) throw new AppError("No product table rows could be extracted from this PDF; page captures were retained for manual review");
+  } finally { await worker?.terminate(); }
+  // Image-led brochures often have no table at all. Return the extracted page
+  // captures even when OCR/text does not yield structured product rows so the
+  // upload route can save a review batch instead of discarding the PDF.
   return { rows, images };
 }
