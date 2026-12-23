@@ -3,7 +3,7 @@ import { z } from "zod";
 const money = z
   .string()
   .trim()
-  .regex(/^\d+(\.\d{1,2})?$/, "Enter an amount like 850 or 850.50");
+  .regex(/^\d{1,10}(\.\d{1,2})?$/, "Enter an amount like 850 or 850.50");
 
 const hexColour = z
   .string()
@@ -54,7 +54,7 @@ export const createProductSchema = z.object({
   series: text(80).optional(),
   dimensions: dimensionsSchema.optional(),
   specifications: specificationsSchema.optional(),
-  variants: z.array(variantInputSchema).max(100),
+  variants: z.array(variantInputSchema).max(100).transform(rows => rows.length ? rows : [{} as VariantInput]),
 });
 
 export const addVariantsSchema = z.object({

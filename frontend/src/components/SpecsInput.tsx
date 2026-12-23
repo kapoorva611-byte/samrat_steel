@@ -1,9 +1,10 @@
+import { useText } from "../language";
 import type { Spec } from "../types";
 import { secondaryBtn } from "./ui";
 
 export type SpecRow = { label: string; value: string };
 
-export const specsFromJson = (s: Spec[] | null | undefined): SpecRow[] => (s ?? []).map((x) => ({ label: x.label, value: x.value }));
+export const specsFromJson = (s: Spec[] | null | undefined): SpecRow[] => Array.isArray(s) ? s.map(x => ({ label: x.label, value: x.value })) : s && typeof s === "object" && "sourceText" in s ? [{ label: "Details", value: String((s as {sourceText: string}).sourceText) }] : [];
 
 // A row needs both a label and a value. Rows left completely empty are ignored.
 export function specsProblem(rows: SpecRow[]): string | null {
@@ -27,6 +28,7 @@ export function specsToPatch(rows: SpecRow[]): Spec[] | null {
 const SUGGESTIONS = ["Material", "Finish", "Range", "Doors", "Shelves", "Drawers", "Mattress size", "Capacity", "Warranty"];
 
 export default function SpecsInput({ rows, onChange }: { rows: SpecRow[]; onChange: (rows: SpecRow[]) => void }) {
+  const tr = useText();
   const update = (index: number, field: keyof SpecRow, text: string) =>
     onChange(rows.map((r, i) => (i === index ? { ...r, [field]: text } : r)));
 
@@ -60,7 +62,7 @@ export default function SpecsInput({ rows, onChange }: { rows: SpecRow[]; onChan
             onClick={() => onChange(rows.filter((_, idx) => idx !== i))}
             className="text-sm text-red-600 hover:underline"
           >
-            Remove
+            {tr("Remove")}
           </button>
         </div>
       ))}

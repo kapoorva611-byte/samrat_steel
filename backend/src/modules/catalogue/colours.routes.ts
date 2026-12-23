@@ -1,3 +1,4 @@
+import {readObject} from "../../storage/imageStorage.js";
 import { Router } from "express";
 import { prisma } from "../../db.js";
 import { AppError } from "../../errors.js";
@@ -55,4 +56,10 @@ brandColoursRouter.delete("/:brandId/colours/:code", requirePermission("catalogu
   const brandId = parseBrandId(req.params.brandId);
   await prisma.brandColour.deleteMany({ where: { brandId, code: String(req.params.code).trim() } });
   res.status(204).send();
+});
+brandColoursRouter.get("/:brandId/colours/:id/sample",requirePermission("catalogue.view"),async(req,res)=>{
+  const colour=await prisma.brandColour.findFirst({where:{brandId:parseBrandId(req.params.brandId),id:parseBrandId(req.params.id)},include:{swatchImage:true}});
+  const image=colour?.swatchImage;
+  if(!image||image.reviewStatus!=="APPROVED"||image.rightsStatus!=="VERIFIED")throw new AppError("Sample not found",404);
+  res.type("image/webp").set("Cache-Control","private").send(await readObject(image.thumbnailFileKey));
 });

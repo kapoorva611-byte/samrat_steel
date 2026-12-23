@@ -11,39 +11,40 @@ dashboardRouter.get("/summary", requirePermission("dashboard.view"), async (_req
     variantCount,
     godowns,
     unitsByGodown,
-    totalsByVariant,
-    categories,
-    variantsForCategories,
-    watchedVariants,
+    stockByCategory,
+    lowStock,
     recentMovements,
   ] = await Promise.all([
     prisma.product.count({ where: { isActive: true } }),
     prisma.productVariant.count({ where: { isActive: true } }),
     prisma.godown.findMany({
       where: { isActive: true },
+      select: { id: true, name: true },
       orderBy: { name: "asc" },
     }),
     prisma.stockLevel.groupBy({ by: ["godownId"], _sum: { quantity: true } }),
-    prisma.stockLevel.groupBy({ by: ["variantId"], _sum: { quantity: true } }),
-    prisma.category.findMany({
-      orderBy: { name: "asc" },
-      select: { id: true, name: true },
-    }),
-    prisma.productVariant.findMany({
-      where: { isActive: true, product: { isActive: true } },
-      select: { id: true, product: { select: { categoryId: true } } },
-    }),
-    prisma.productVariant.findMany({
-      where: { isActive: true, reorderLevel: { gt: 0 } },
-      include: { product: true },
-    }),
+    prisma.$queryRaw`
+      SELECT c.id AS "categoryId", c.name AS category, coalesce(sum(l.quantity),0)::float8 AS units
+      FROM categories c
+      LEFT JOIN products p ON p."categoryId" = c.id AND p."isActive"
+      LEFT JOIN product_variants v ON v."productId" = p.id AND v."isActive"
+      LEFT JOIN stock_levels l ON l."variantId" = v.id
+      GROUP BY c.id ORDER BY c.name`,
+    prisma.$queryRaw`
+      SELECT v.id AS "variantId", v.sku, p.name AS product, v.colour, v.size, v."reorderLevel",
+        coalesce(sum(l.quantity),0)::float8 AS total
+      FROM product_variants v JOIN products p ON v."productId" = p.id
+      LEFT JOIN stock_levels l ON l."variantId" = v.id
+      WHERE v."isActive" AND v."reorderLevel" > 0
+      GROUP BY v.id, p.name HAVING coalesce(sum(l.quantity),0) < v."reorderLevel"
+      ORDER BY total, v.id`,
     prisma.stockMovement.findMany({
       orderBy: { createdAt: "desc" },
       take: 10,
       include: {
-        godown: true,
+        godown: { select: { name: true } },
         createdBy: { select: { id: true, name: true } },
-        variant: { include: { product: true } },
+        variant: { select: { sku: true, product: { select: { name: true } } } },
       },
     }),
   ]);
@@ -56,43 +57,7 @@ dashboardRouter.get("/summary", requirePermission("dashboard.view"), async (_req
         .quantity ?? 0,
   }));
 
-  const totalUnits = totalsByVariant.reduce(
-    (sum, total) => sum + (total._sum.quantity ?? 0),
-    0,
-  );
-
-  const unitsByVariantId = new Map(
-    totalsByVariant.map((total) => [total.variantId, total._sum.quantity ?? 0]),
-  );
-  const unitsByCategoryId = new Map(categories.map((category) => [category.id, 0]));
-  for (const variant of variantsForCategories) {
-    const categoryId = variant.product.categoryId;
-    unitsByCategoryId.set(
-      categoryId,
-      (unitsByCategoryId.get(categoryId) ?? 0) +
-        (unitsByVariantId.get(variant.id) ?? 0),
-    );
-  }
-  const stockByCategory = categories.map((category) => ({
-    categoryId: category.id,
-    category: category.name,
-    units: unitsByCategoryId.get(category.id) ?? 0,
-  }));
-
-  const lowStock = watchedVariants
-    .map((variant) => ({
-      variantId: variant.id,
-      sku: variant.sku,
-      product: variant.product.name,
-      colour: variant.colour,
-      size: variant.size,
-      reorderLevel: variant.reorderLevel,
-      total:
-        totalsByVariant.find((total) => total.variantId === variant.id)?._sum
-          .quantity ?? 0,
-    }))
-    .filter((variant) => variant.total < variant.reorderLevel)
-    .sort((a, b) => a.total - b.total);
+  const totalUnits = unitsByGodown.reduce((sum, group) => sum + (group._sum.quantity ?? 0), 0);
 
   res.json({
     productCount,

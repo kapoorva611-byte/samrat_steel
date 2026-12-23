@@ -1,3 +1,4 @@
+import { useText } from "../language";
 import { useRef, useState, type FormEvent } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -23,6 +24,7 @@ function useRefreshProduct() {
 }
 
 function VariantEditor({ variant, productId, sampleId }: { variant: Variant; productId: number; sampleId: number | null }) {
+  const tr = useText();
   const refresh = useRefreshProduct();
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -31,6 +33,7 @@ function VariantEditor({ variant, productId, sampleId }: { variant: Variant; pro
   const [swatchHex, setSwatchHex] = useState(variant.swatchHex ?? "");
   const [size, setSize] = useState(variant.size ?? "");
   const [price, setPrice] = useState(variant.listPrice ?? "");
+  const [order,setOrder]=useState(variant.manufacturerAvailability??"UNCONFIRMED");
   const [reorder, setReorder] = useState(String(variant.reorderLevel));
 
   const save = useMutation({
@@ -43,7 +46,7 @@ function VariantEditor({ variant, productId, sampleId }: { variant: Variant; pro
           swatchHex: swatchHex.trim() || null,
           size: size.trim() || null,
           listPrice: price.trim() || null,
-          reorderLevel: Number(reorder || 0),
+          reorderLevel: Number(reorder || 0),manufacturerAvailability:order,
         },
       }),
     onSuccess: refresh,
@@ -88,6 +91,14 @@ function VariantEditor({ variant, productId, sampleId }: { variant: Variant; pro
       </div>
 
       <div className="mt-4 grid gap-3 sm:grid-cols-3">
+        <Field label="Manufacturer supply">
+          <select className={inputClass} value={order} onChange={e=>setOrder(e.target.value as typeof order)}>
+            <option value="UNCONFIRMED">{tr("Not confirmed")}</option>
+            <option value="AVAILABLE_ON_REQUEST">{tr("Available on order")}</option>
+            <option value="AVAILABLE">{tr("Available from manufacturer")}</option>
+            <option value="DISCONTINUED">{tr("Discontinued")}</option>
+          </select>
+        </Field>
         <Field label="Colour code (as printed)">
           <input value={colourCode} onChange={(e) => setColourCode(e.target.value)} className={inputClass} />
         </Field>
@@ -122,7 +133,7 @@ function VariantEditor({ variant, productId, sampleId }: { variant: Variant; pro
               className="w-28 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm"
             />
             <button type="button" onClick={() => setSwatchHex("")} className="text-sm text-gray-600 hover:underline">
-              Clear
+              {tr("Clear")}
             </button>
           </div>
         </div>
@@ -142,10 +153,10 @@ function VariantEditor({ variant, productId, sampleId }: { variant: Variant; pro
 
       <div className="mt-4 flex flex-wrap items-center gap-4">
         <button type="button" onClick={() => save.mutate()} disabled={save.isPending} className={secondaryBtn}>
-          {save.isPending ? "Saving..." : "Save variant"}
+          {save.isPending ? tr("Saving...") : tr("Save variant")}
         </button>
         <button type="button" onClick={() => fileRef.current?.click()} disabled={uploadSample.isPending} className={secondaryBtn}>
-          {uploadSample.isPending ? "Uploading..." : sampleId ? "Replace colour sample" : "Upload manufacturer colour sample"}
+          {uploadSample.isPending ? tr("Uploading...") : sampleId ? "Replace colour sample" : "Upload manufacturer colour sample"}
         </button>
         {sampleId && (
           <button type="button" onClick={() => removeSample.mutate(sampleId)} className="text-sm text-red-600 hover:underline">
@@ -157,12 +168,13 @@ function VariantEditor({ variant, productId, sampleId }: { variant: Variant; pro
         </button>
       </div>
       <ErrorText error={save.error ?? toggle.error ?? uploadSample.error ?? removeSample.error} />
-      {save.isSuccess && <p className="mt-2 text-sm text-green-700">Saved.</p>}
+      {save.isSuccess && <p className="mt-2 text-sm text-green-700">{tr("Saved.")}</p>}
     </div>
   );
 }
 
 function ModelDetails({ product }: { product: Product }) {
+  const tr = useText();
   const navigate = useNavigate();
   const refresh = useRefreshProduct();
   const brands = useBrands();
@@ -206,7 +218,7 @@ function ModelDetails({ product }: { product: Product }) {
   return (
     <form onSubmit={submit}>
       <Card>
-        <h2 className="mb-3 font-semibold text-gray-900">Model details</h2>
+        <h2 className="mb-3 font-semibold text-gray-900">{tr("Model details")}</h2>
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="sm:col-span-2">
             <Field label="Model / product name">
@@ -247,18 +259,18 @@ function ModelDetails({ product }: { product: Product }) {
             </Field>
           </div>
           <div className="sm:col-span-2">
-            <p className="mb-1 text-sm font-medium text-gray-700">Specifications</p>
+            <p className="mb-1 text-sm font-medium text-gray-700">{tr("Specifications")}</p>
             <SpecsInput rows={specs} onChange={setSpecs} />
           </div>
         </div>
         <ErrorText error={localProblem ? new Error(localProblem) : mutation.error} />
-        {mutation.isSuccess && <p className="mt-3 text-sm text-green-700">Saved.</p>}
+        {mutation.isSuccess && <p className="mt-3 text-sm text-green-700">{tr("Saved.")}</p>}
         <div className="mt-4 flex gap-3">
           <button type="submit" disabled={mutation.isPending} className={primaryBtn}>
-            {mutation.isPending ? "Saving..." : "Save model details"}
+            {mutation.isPending ? tr("Saving...") : tr("Save model details")}
           </button>
           <button type="button" onClick={() => navigate("/products")} className={secondaryBtn}>
-            Back to products
+            {tr("Back to products")}
           </button>
         </div>
       </Card>
@@ -267,6 +279,7 @@ function ModelDetails({ product }: { product: Product }) {
 }
 
 function AddVariants({ product }: { product: Product }) {
+  const tr = useText();
   const refresh = useRefreshProduct();
   const { can } = useAuth();
   const canSeeCost = can("costs.view");
@@ -287,24 +300,25 @@ function AddVariants({ product }: { product: Product }) {
 
   return (
     <Card>
-      <h2 className="mb-1 font-semibold text-gray-900">Add more colours or sizes</h2>
+      <h2 className="mb-1 font-semibold text-gray-900">{tr("Add more colours or sizes")}</h2>
       <p className="mb-4 text-sm text-gray-500">For a new colour or size of this model.</p>
       <VariantQuickEntry rows={rows} onChange={setRows} canSeeCost={canSeeCost} palette={palette.data ?? []} />
       <ErrorText error={mutation.error} />
       <button type="button" onClick={() => mutation.mutate()} disabled={mutation.isPending} className={`${primaryBtn} mt-4`}>
-        {mutation.isPending ? "Adding..." : "Add variants"}
+        {mutation.isPending ? tr("Adding...") : tr("Add variants")}
       </button>
     </Card>
   );
 }
 
 function EditForm({ product }: { product: Product }) {
+  const tr = useText();
   return (
     <div className="max-w-3xl space-y-6">
       <ModelDetails product={product} />
       <ImagesPanel productId={product.id} variants={product.variants} />
       <Card>
-        <h2 className="mb-1 font-semibold text-gray-900">Colours and sizes</h2>
+        <h2 className="mb-1 font-semibold text-gray-900">{tr("Colours and sizes")}</h2>
         <p className="mb-4 text-sm text-gray-500">
           Price changes affect future bills only. To mark a colour as verified, upload the manufacturer's colour sample.
         </p>
@@ -320,6 +334,7 @@ function EditForm({ product }: { product: Product }) {
 }
 
 export default function ProductEditPage() {
+  const tr = useText();
   const { id } = useParams();
   const productId = Number(id);
 
@@ -330,7 +345,7 @@ export default function ProductEditPage() {
 
   return (
     <div>
-      <PageHeader title="Edit product" />
+      <PageHeader title={tr("Edit product")} />
       {isLoading && <Loading />}
       <ErrorText error={error} />
       {data && <EditForm product={data} />}

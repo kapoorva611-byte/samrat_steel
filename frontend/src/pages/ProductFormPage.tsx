@@ -1,3 +1,4 @@
+import { useText } from "../language";
 import { useRef, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -10,6 +11,7 @@ import VariantQuickEntry, { blankRow, rowsToPayload, type VariantRow } from "../
 import { Card, ErrorText, Field, PageHeader, inputClass, primaryBtn, secondaryBtn } from "../components/ui";
 
 function QuickAdd({ label, path, queryKey }: { label: string; path: string; queryKey: string }) {
+  const tr = useText();
   const queryClient = useQueryClient();
   const [name, setName] = useState("");
 
@@ -41,7 +43,7 @@ function QuickAdd({ label, path, queryKey }: { label: string; path: string; quer
           className="w-full rounded-lg border border-gray-300 px-3 py-1.5 text-sm"
         />
         <button type="button" onClick={add} className={secondaryBtn}>
-          Add
+          {tr("Add")}
         </button>
       </div>
       {mutation.error && <ErrorText error={mutation.error} />}
@@ -50,6 +52,7 @@ function QuickAdd({ label, path, queryKey }: { label: string; path: string; quer
 }
 
 export default function ProductFormPage() {
+  const tr = useText();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { can } = useAuth();
@@ -124,7 +127,7 @@ export default function ProductFormPage() {
   return (
     <div className="max-w-3xl">
       <PageHeader
-        title="Add product"
+        title={tr("Add product")}
         subtitle="Only the name, brand and category are needed. Everything else can be added later."
       />
 
@@ -155,7 +158,7 @@ export default function ProductFormPage() {
             <div>
               <Field label="Brand">
                 <select required value={brandId} onChange={(e) => setBrandId(e.target.value)} className={inputClass}>
-                  <option value="">Choose a brand</option>
+                  <option value="">{tr("Choose a brand")}</option>
                   {brands.data?.map((b) => (
                     <option key={b.id} value={b.id}>
                       {b.name}
@@ -169,7 +172,7 @@ export default function ProductFormPage() {
             <div className="sm:col-span-2">
               <Field label="Category">
                 <select required value={categoryId} onChange={(e) => setCategoryId(e.target.value)} className={inputClass}>
-                  <option value="">Choose a category</option>
+                  <option value="">{tr("Choose a category")}</option>
                   {categories.data?.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.name}
@@ -213,7 +216,7 @@ export default function ProductFormPage() {
                 <textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={2} className={inputClass} />
               </Field>
               <div>
-                <p className="mb-1 text-sm font-medium text-gray-700">Specifications</p>
+                <p className="mb-1 text-sm font-medium text-gray-700">{tr("Specifications")}</p>
                 <SpecsInput rows={specs} onChange={setSpecs} />
               </div>
             </div>
@@ -232,16 +235,16 @@ export default function ProductFormPage() {
 
         <div className="flex flex-wrap gap-3">
           <button type="submit" onClick={() => (modeRef.current = "list")} disabled={mutation.isPending} className={primaryBtn}>
-            {mutation.isPending ? "Saving..." : "Save product"}
+            {mutation.isPending ? tr("Saving...") : tr("Save product")}
           </button>
           <button type="submit" onClick={() => (modeRef.current = "another")} disabled={mutation.isPending} className={secondaryBtn}>
-            Save and add another
+            {tr("Save and add another")}
           </button>
           <button type="submit" onClick={() => (modeRef.current = "photos")} disabled={mutation.isPending} className={secondaryBtn}>
-            Save and add photos
+            {tr("Save and add photos")}
           </button>
           <button type="button" onClick={() => navigate("/products")} className={secondaryBtn}>
-            Cancel
+            {tr("Cancel")}
           </button>
         </div>
       </form>

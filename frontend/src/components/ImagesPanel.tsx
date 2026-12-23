@@ -1,7 +1,10 @@
+import { useText } from "../language";
 import { useRef, useState, type ChangeEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Camera, ImagePlus } from "lucide-react";
 import { api, apiUpload } from "../api";
+import { usePendingPhotos } from "../hooks";
+import PhotoReview from "./PhotoReview";
 import { imageUrl } from "../images";
 import { variantLabel } from "../format";
 import type { Variant } from "../types";
@@ -27,6 +30,8 @@ export default function ImagesPanel({
   productId: number;
   variants: Variant[];
 }) {
+  const tr = useText();
+  const pending = usePendingPhotos();
   const queryClient = useQueryClient();
   const chooseRef = useRef<HTMLInputElement>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
@@ -97,15 +102,17 @@ export default function ImagesPanel({
 
   return (
     <Card>
-      <h2 className="mb-1 font-semibold text-green-900">Photos</h2>
+      <h2 className="mb-1 font-semibold text-green-900">{tr("Photos")}</h2>
       <p className="mb-4 text-sm text-gray-500">
         Photos help staff recognise products quickly. They are never required.
       </p>
 
+      <ErrorText error={pending.error} />
+      <PhotoReview photos={pending.byProduct.get(productId) ?? []} expanded />
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="The photos are of">
           <select value={target} onChange={(event) => setTarget(event.target.value)} className={inputClass}>
-            <option value="">The whole product</option>
+            <option value="">{tr("The whole product")}</option>
             {activeVariants.map((variant) => (
               <option key={variant.id} value={variant.id}>
                 {variantLabel(variant)} ({variant.sku})
@@ -136,7 +143,7 @@ export default function ImagesPanel({
           disabled={upload.isPending}
           className={`${secondaryBtn} gap-2`}
         >
-          <ImagePlus size={16} /> Choose photos
+          <ImagePlus size={16} /> {tr("Choose photos")}
         </button>
         <button
           type="button"
@@ -144,7 +151,7 @@ export default function ImagesPanel({
           disabled={upload.isPending}
           className={`${secondaryBtn} gap-2`}
         >
-          <Camera size={16} /> Take a photo
+          <Camera size={16} /> {tr("Take a photo")}
         </button>
         {upload.isPending && <span className="self-center text-sm text-gray-500">Uploading and resizing...</span>}
       </div>
@@ -166,7 +173,7 @@ export default function ImagesPanel({
               </a>
 
               <div className="mt-2 flex flex-wrap gap-1">
-                {image.isPrimary && <Badge tone="green">Main photo</Badge>}
+                {image.isPrimary && <Badge tone="green">{tr("Main photo")}</Badge>}
                 {nameOf(image.variantId) && <Badge tone="blue">{nameOf(image.variantId)}</Badge>}
               </div>
               {image.sourceNote && <p className="mt-1 text-xs text-gray-500">{image.sourceNote}</p>}
@@ -182,7 +189,7 @@ export default function ImagesPanel({
                 aria-label="This photo shows"
                 className="mt-2 w-full rounded border border-gray-300 px-2 py-1 text-xs"
               >
-                <option value="">Whole product</option>
+                <option value="">{tr("Whole product")}</option>
                 {activeVariants.map((variant) => (
                   <option key={variant.id} value={variant.id}>{variantLabel(variant)}</option>
                 ))}
@@ -216,11 +223,11 @@ export default function ImagesPanel({
                       onClick={() => patch.mutate({ id: image.id, body: { isPrimary: true } })}
                       className="text-green-700 hover:underline"
                     >
-                      Make main
+                      {tr("Make main")}
                     </button>
                   )}
                   <button type="button" onClick={() => setRemoving(image)} className="text-red-600 hover:underline">
-                    Delete
+                    {tr("Delete")}
                   </button>
                 </div>
               </div>
@@ -231,7 +238,7 @@ export default function ImagesPanel({
 
       <ConfirmDialog
         open={removing !== null}
-        title="Delete this photo?"
+        title={tr("Delete this photo?")}
         message="The photo is removed for good. You can upload another one afterwards."
         confirmLabel="Delete"
         danger

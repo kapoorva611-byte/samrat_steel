@@ -7,15 +7,15 @@ import { Prisma } from "../../generated/prisma/client.js";
 import { AppError } from "../../errors.js";
 import { requireAnyPermission, requirePermission } from "../../middleware/auth.js";
 import { validateBody } from "../../middleware/validate.js";
-import { imageFileName, readImage, removeImage, saveImage } from "../../storage/imageStorage.js";
-import { processImage } from "./image.processing.js";
+import { lockImageContent, readObject, readImage, removeImage, saveImage } from "../../storage/imageStorage.js";
+import { digest, processImage, uploadLimit } from "./image.processing.js";
 
 export const productImagesRouter = Router(); // mounted at /api/products
 export const imageFilesRouter = Router(); // mounted at /api/images
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 12 * 1024 * 1024, files: 6 },
+  limits: { fileSize: uploadLimit, files: 6 },
 });
 
 // The storage key is left out on purpose: the browser never needs to know it
@@ -43,13 +43,13 @@ function parseId(value: unknown, what: string) {
 
 function listImages(productId: number) {
   return prisma.productImage.findMany({
-    where: { productId },
+    where: { productId, approvalStatus: "APPROVED" },
     orderBy: [{ position: "asc" }, { id: "asc" }],
     select: imageSelect,
   });
 }
 
-async function lockProductImages(tx: Prisma.TransactionClient, productId: number) {
+export async function lockProductImages(tx: Prisma.TransactionClient, productId: number) {
   await tx.$queryRaw<{ locked: number }[]>`
     SELECT 1::int AS locked
     FROM (SELECT pg_advisory_xact_lock(6072026, ${productId})) AS product_lock
@@ -60,7 +60,7 @@ async function lockProductImages(tx: Prisma.TransactionClient, productId: number
 // (Colour samples always belong to a variant, so they are never part of this rule.)
 async function ensurePrimary(tx: Prisma.TransactionClient, productId: number) {
   const wholeProduct = await tx.productImage.findMany({
-    where: { productId, variantId: null, kind: "PHOTO" },
+    where: { productId, variantId: null, kind: "PHOTO", approvalStatus: "APPROVED" },
     orderBy: [{ position: "asc" }, { id: "asc" }],
     select: { id: true, isPrimary: true },
   });
@@ -111,19 +111,32 @@ productImagesRouter.post(
     // Check and resize every photo first, so one bad file saves nothing
     const processed: { key: string; thumb: Buffer; medium: Buffer }[] = [];
     for (const file of files) {
-      processed.push({ key: randomUUID(), ...(await processImage(file.buffer, file.originalname)) });
+      const files = await processImage(file.buffer, file.originalname);
+      const key = kind === "PHOTO" ? digest(files.medium) + "_" + randomUUID() : randomUUID();
+      processed.push({ key, ...files });
     }
 
     const written: string[] = [];
+    const attached = new Set<string>();
     let replaced: string[] = [];
     try {
-      for (const p of processed) {
-        written.push(p.key);
-        await saveImage(p.key, p);
-      }
-
       replaced = await prisma.$transaction(async (tx) => {
         await lockProductImages(tx, productId);
+        const unique = new Map(processed.map((p) => [p.key.split("_")[0]!, p]));
+        for (const hash of [...unique.keys()].sort()) {
+          const p = unique.get(hash)!;
+          if (kind === "PHOTO") {
+            await lockImageContent(tx, p.key);
+            const shared = { fileKey: { startsWith: hash } };
+            if (await tx.productImage.findFirst({ where: { ...shared, productId, variantId, kind, approvalStatus: "APPROVED" }, select: { id: true } })) {
+              attached.add(hash);
+              continue;
+            }
+            if (await tx.productImage.findFirst({ where: shared, select: { id: true } })) continue;
+          }
+          written.push(p.key);
+          await saveImage(p.key, p);
+        }
         // A variant has only one colour sample: a new one replaces the old one
         let oldKeys: string[] = [];
         if (kind === "COLOUR_SAMPLE") {
@@ -139,6 +152,7 @@ productImagesRouter.post(
         let position = (last._max.position ?? -1) + 1;
 
         for (const p of processed) {
+          if (attached.has(p.key.split("_")[0]!)) continue;
           await tx.productImage.create({
             data: {
               productId,
@@ -153,7 +167,7 @@ productImagesRouter.post(
         }
         await ensurePrimary(tx, productId);
         return oldKeys;
-      });
+      }, { timeout: 30000 });
     } catch (err) {
       await Promise.all(written.map(removeImage));
       throw err;
@@ -201,13 +215,24 @@ imageFilesRouter.get("/:id/:size", requireAnyPermission("catalogue.view", "stock
   const size = req.params.size;
   if (size !== "thumb" && size !== "medium") throw new AppError("Size must be thumb or medium");
 
-  const image = await prisma.productImage.findUnique({ where: { id }, select: { fileKey: true } });
+  const image = await prisma.productImage.findUnique({ where: { id, approvalStatus: "APPROVED" }, select: {
+    fileKey: true, sourceImportImage: { select: { sourceFileKey: true, thumbnailFileKey: true, replacementFileKey: true,
+      rightsStatus: true, reviewStatus: true } },
+  } });
   if (!image) throw new AppError("Photo not found", 404);
 
   try {
-    res.set({ "Content-Type": "image/webp", "Cache-Control": "private, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff" });
+    res.vary("Cookie");
+    res.set({ "Content-Type": "image/webp", "Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff" });
+    if (image.fileKey.startsWith("import-")) {
+      const source = image.sourceImportImage;
+      if (source?.reviewStatus !== "APPROVED" || source.rightsStatus !== "VERIFIED")
+        throw new AppError("Photo unavailable", 404);
+      return res.send(await readObject(size === "thumb" ? source.thumbnailFileKey : source.replacementFileKey ?? source.sourceFileKey));
+    }
     res.send(await readImage(image.fileKey, size));
   } catch {
+    res.set("Cache-Control", "private, no-store");
     throw new AppError("Photo file not found", 404);
   }
 });

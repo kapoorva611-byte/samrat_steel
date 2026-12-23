@@ -55,6 +55,7 @@ model Product {
 
   @@index([brandId])
   @@index([categoryId])
+  @@index([isActive, name, id])
   @@map("products")
 }
 
@@ -119,6 +120,7 @@ enum ManufacturerAvailability {
 }
 
 model Godown {
+  stockImports StockImport[]
   id        Int      @id @default(autoincrement())
   name      String   @unique
   type      LocationType @default(GODOWN)
@@ -154,7 +156,27 @@ model GodownAssignment {
   @@map("godown_assignments")
 }
 
+model StockImport {
+  id          Int      @id @default(autoincrement())
+  godownId    Int
+  mode        String
+  sourceName  String
+  fingerprint String
+  appliedKey  String?  @unique
+  rows        Json
+  uploadedById Int
+  uploadedAt  DateTime @default(now())
+  approvedById Int?
+  approvedAt  DateTime?
+  godown Godown @relation(fields: [godownId], references: [id])
+  uploadedBy User @relation("StockUpload", fields: [uploadedById], references: [id])
+  approvedBy User? @relation("StockApproval", fields: [approvedById], references: [id])
+
+  @@map("stock_imports")
+}
+
 model StockLevel {
+  countedAt DateTime?
   variantId Int
   godownId  Int
   quantity  Int      @default(0)
@@ -164,6 +186,7 @@ model StockLevel {
   godown  Godown         @relation(fields: [godownId], references: [id])
 
   @@id([variantId, godownId])
+  @@index([godownId, variantId])
   @@map("stock_levels")
 }
 
@@ -340,6 +363,8 @@ enum PurchaseInvoiceResolutionType {
 }
 
 enum GoodsReceiptStatus {
+  DRAFT
+  RETURNED
   PENDING
   APPROVED
   REJECTED
@@ -377,6 +402,7 @@ model PurchaseInvoice {
   resolutions   PurchaseInvoiceResolution[]
 
   @@unique([supplierId, invoiceNumberNormalized])
+  @@index([supplierId, invoiceNumber])
   @@index([status, createdAt])
   @@map("purchase_invoices")
 }
@@ -408,6 +434,9 @@ model PurchaseInvoiceLine {
 }
 
 model GoodsReceipt {
+  correctionOfId Int? @unique
+  correctionOf GoodsReceipt? @relation("Correction", fields: [correctionOfId], references: [id])
+  correction GoodsReceipt? @relation("Correction")
   id              Int                @id @default(autoincrement())
   invoiceId       Int
   godownId        Int
@@ -430,6 +459,8 @@ model GoodsReceipt {
 }
 
 model GoodsReceiptLine {
+  balanceBefore Int?
+  balanceAfter Int?
   id                    Int                 @id @default(autoincrement())
   goodsReceiptId        Int
   invoiceLineId         Int
@@ -634,6 +665,8 @@ model BrandColour {
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
 
+  swatchImageId Int?
+  swatchImage CatalogueImportImage? @relation(fields: [swatchImageId], references: [id], onDelete: SetNull)
   brand Brand @relation(fields: [brandId], references: [id], onDelete: Cascade)
 
   @@unique([brandId, code])
@@ -668,6 +701,7 @@ model CatalogueImport {
   sourceType   String
   sourceHash   String
   sourceFileKey String?
+  pdfProgress  Json?
   status       CatalogueImportStatus @default(REVIEW)
   uploadError  String?
   uploadedById Int
@@ -711,6 +745,7 @@ model CatalogueImportImage {
   proposedProduct    Product?                    @relation(fields: [proposedProductId], references: [id], onDelete: SetNull)
   proposedVariant    ProductVariant?             @relation(fields: [proposedVariantId], references: [id], onDelete: SetNull)
   reviewedBy         User?                       @relation("CatalogueImageReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  libraryColours     BrandColour[]
   approvedImage      ProductImage?
   duplicateOf        CatalogueImportImage?      @relation("CatalogueImageDuplicates", fields: [duplicateOfImageId], references: [id], onDelete: SetNull)
   duplicates         CatalogueImportImage[]      @relation("CatalogueImageDuplicates")
@@ -719,6 +754,7 @@ model CatalogueImportImage {
   @@index([proposedProductId])
   @@index([proposedVariantId])
   @@index([importId, contentHash])
+  @@index([contentHash])
   @@index([duplicateOfImageId])
   @@map("catalogue_import_images")
 }
@@ -760,6 +796,8 @@ model Role {
 }
 
 model User {
+  stockUploads StockImport[] @relation("StockUpload")
+  stockApprovals StockImport[] @relation("StockApproval")
   id                 Int      @id @default(autoincrement())
   name               String
   email              String   @unique

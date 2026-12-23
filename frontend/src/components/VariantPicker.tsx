@@ -1,3 +1,5 @@
+import { useText } from "../language";
+import { useDebounced } from "../hooks";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../api";
@@ -28,19 +30,24 @@ function OptionSwatch({ o }: { o: Option }) {
 export default function VariantPicker({
   value,
   onChange,
+  initialSearch = "",
 }: {
   value: number | null;
-  onChange: (id: number | null) => void;
+  onChange: (id: number | null, option?: Option) => void;
+  initialSearch?: string;
 }) {
-  const [search, setSearch] = useState("");
+  const tr = useText();
+  const [search, setSearch] = useState(initialSearch);
   const [picked, setPicked] = useState<Option | null>(null);
 
-  const { data } = useQuery({
-    queryKey: ["variant-search", search],
-    queryFn: () => api<ProductList>(`/products?pageSize=30&search=${encodeURIComponent(search)}`),
+  const term = useDebounced(search.trim());
+  const { data, isLoading, error } = useQuery({
+    queryKey: ["variant-search", term],
+    enabled: !picked || picked.id !== value,
+    queryFn: ({ signal }) => api<ProductList>(`/products?pageSize=30&search=${encodeURIComponent(term)}`, { signal }),
   });
 
-  const options: Option[] = (data?.items ?? []).flatMap((p) =>
+  const options: Option[] = (term === search.trim() ? data?.items ?? [] : []).flatMap((p) =>
     p.variants
       .filter((v) => v.isActive)
       .map((v) => ({
@@ -60,7 +67,7 @@ export default function VariantPicker({
   if (picked && value === picked.id) {
     return (
       <div>
-        <p className="text-sm font-medium text-gray-700">Product</p>
+        <p className="text-sm font-medium text-gray-700">{tr("Product")}</p>
         <div className="mt-1 flex items-center gap-3 rounded-lg border border-gray-300 bg-white p-3">
           <Thumb imageId={picked.imageId} size={48} />
           <div className="min-w-0 flex-1">
@@ -78,7 +85,7 @@ export default function VariantPicker({
               onChange(null);
             }}
           >
-            Change
+            {tr("Change")}
           </button>
         </div>
       </div>
@@ -91,19 +98,19 @@ export default function VariantPicker({
         <input
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="Name, brand, model code, SKU or colour code"
+          placeholder={tr("Type a name, colour or code")}
           className={inputClass}
         />
       </Field>
       <ul className="max-h-72 divide-y divide-gray-100 overflow-y-auto rounded-lg border border-gray-200 bg-white">
-        {options.length === 0 && <li className="px-3 py-4 text-sm text-gray-500">No matching products.</li>}
+        {options.length === 0 && <li className="px-3 py-4 text-sm text-gray-500">{isLoading || term !== search.trim() ? tr("Looking for products…") : error ? tr("Could not load products. Try again.") : tr("No matching products.")}</li>}
         {options.map((o) => (
           <li key={o.id}>
             <button
               type="button"
               onClick={() => {
                 setPicked(o);
-                onChange(o.id);
+                onChange(o.id, o);
               }}
               className="flex w-full items-center gap-3 px-3 py-2 text-left hover:bg-gray-50"
             >

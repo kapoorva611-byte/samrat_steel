@@ -49,6 +49,7 @@ variantsRouter.patch("/:id", requirePermission("catalogue.manage"), validateBody
       ...(b.specifications !== undefined && { specifications: b.specifications ?? Prisma.DbNull }),
       ...(b.listPrice !== undefined && { listPrice: b.listPrice }),
       ...(b.reorderLevel !== undefined && { reorderLevel: b.reorderLevel }),
+      ...(b.manufacturerAvailability !== undefined && { manufacturerAvailability: b.manufacturerAvailability }),
       ...(b.isActive !== undefined && { isActive: b.isActive }),
     },
   });
