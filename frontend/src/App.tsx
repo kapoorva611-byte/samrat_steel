@@ -1,3 +1,4 @@
+import ReceiptsPage from "./pages/ReceiptsPage";
 import { Navigate, Route, Routes } from "react-router-dom";
 import ProtectedRoute from "./components/ProtectedRoute";
 import LoginPage from "./pages/LoginPage";
@@ -15,7 +16,8 @@ import AccountPage from "./pages/AccountPage";
 import GodownsPage from "./pages/GodownsPage";
 import StockRequestsPage from "./pages/StockRequestsPage";
 import PurchasesPage from "./pages/PurchasesPage";
-import CatalogueImportsPage from "./pages/CatalogueImportsPage";
+import {lazy,Suspense} from "react";
+const CatalogueImportsPage=lazy(()=>import("./pages/CatalogueImportsPage"));
 import SupplierProfilePage from "./pages/SupplierProfilePage";
 
 export default function App() {
@@ -31,7 +33,7 @@ export default function App() {
           <Route element={<RequirePermission permission="catalogue.manage" />}>
             <Route path="/products/new" element={<ProductFormPage />} />
             <Route path="/products/:id/edit" element={<ProductEditPage />} />
-            <Route path="/catalogue/imports" element={<CatalogueImportsPage />} />
+            <Route path="/catalogue/imports" element={<Suspense fallback={<p>Loading catalogue…</p>}><CatalogueImportsPage /></Suspense>} />
           </Route>
           <Route element={<RequirePermission permission="stock.view" />}>
             <Route path="/stock" element={<StockPage />} />
@@ -39,8 +41,18 @@ export default function App() {
           </Route>
           <Route path="/stock/actions" element={<StockActionsPage />} />
           <Route path="/stock/requests" element={<StockRequestsPage />} />
-          <Route path="/purchases" element={<PurchasesPage />} />
-          <Route path="/suppliers/:id" element={<SupplierProfilePage />} />
+          <Route element={<RequirePermission permission="purchases.manage" />}>
+            <Route path="/purchases" element={<PurchasesPage />} />
+            <Route path="/suppliers" element={<PurchasesPage suppliersOnly />} />
+            <Route path="/suppliers/:id" element={<SupplierProfilePage />} />
+          </Route>
+          <Route element={<RequirePermission permission="stock.request" />}>
+            <Route path="/receive" element={<ReceiptsPage view="receive"/>}/>
+            <Route path="/submissions" element={<ReceiptsPage view="history"/>}/>
+          </Route>
+          <Route element={<RequirePermission permission="stock.manage" />}>
+            <Route path="/approvals" element={<ReceiptsPage view="approve"/>}/>
+          </Route>
           <Route element={<RequirePermission permission="godowns.manage" />}>
             <Route path="/godowns" element={<GodownsPage />} />
           </Route>

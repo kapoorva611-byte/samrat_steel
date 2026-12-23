@@ -28,14 +28,16 @@ function OptionSwatch({ o }: { o: Option }) {
 export default function VariantPicker({
   value,
   onChange,
+  initialSearch = "",
 }: {
   value: number | null;
-  onChange: (id: number | null) => void;
+  onChange: (id: number | null, option?: Option) => void;
+  initialSearch?: string;
 }) {
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(initialSearch);
   const [picked, setPicked] = useState<Option | null>(null);
 
-  const { data } = useQuery({
+  const { data, isLoading, error } = useQuery({
     queryKey: ["variant-search", search],
     queryFn: () => api<ProductList>(`/products?pageSize=30&search=${encodeURIComponent(search)}`),
   });
@@ -91,19 +93,19 @@ export default function VariantPicker({
         <input
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="Name, brand, model code, SKU or colour code"
+          placeholder="Type a name, colour or code"
           className={inputClass}
         />
       </Field>
       <ul className="max-h-72 divide-y divide-gray-100 overflow-y-auto rounded-lg border border-gray-200 bg-white">
-        {options.length === 0 && <li className="px-3 py-4 text-sm text-gray-500">No matching products.</li>}
+        {options.length === 0 && <li className="px-3 py-4 text-sm text-gray-500">{isLoading ? "Looking for products…" : error ? "Could not load products. Try again." : "No matching products."}</li>}
         {options.map((o) => (
           <li key={o.id}>
             <button
               type="button"
               onClick={() => {
                 setPicked(o);
-                onChange(o.id);
+                onChange(o.id, o);
               }}
               className="flex w-full items-center gap-3 px-3 py-2 text-left hover:bg-gray-50"
             >

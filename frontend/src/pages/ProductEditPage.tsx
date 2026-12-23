@@ -31,6 +31,7 @@ function VariantEditor({ variant, productId, sampleId }: { variant: Variant; pro
   const [swatchHex, setSwatchHex] = useState(variant.swatchHex ?? "");
   const [size, setSize] = useState(variant.size ?? "");
   const [price, setPrice] = useState(variant.listPrice ?? "");
+  const [order,setOrder]=useState(variant.manufacturerAvailability??"UNCONFIRMED");
   const [reorder, setReorder] = useState(String(variant.reorderLevel));
 
   const save = useMutation({
@@ -43,7 +44,7 @@ function VariantEditor({ variant, productId, sampleId }: { variant: Variant; pro
           swatchHex: swatchHex.trim() || null,
           size: size.trim() || null,
           listPrice: price.trim() || null,
-          reorderLevel: Number(reorder || 0),
+          reorderLevel: Number(reorder || 0),manufacturerAvailability:order,
         },
       }),
     onSuccess: refresh,
@@ -88,6 +89,14 @@ function VariantEditor({ variant, productId, sampleId }: { variant: Variant; pro
       </div>
 
       <div className="mt-4 grid gap-3 sm:grid-cols-3">
+        <Field label="Manufacturer supply">
+          <select className={inputClass} value={order} onChange={e=>setOrder(e.target.value as typeof order)}>
+            <option value="UNCONFIRMED">Not confirmed</option>
+            <option value="AVAILABLE_ON_REQUEST">Available on order</option>
+            <option value="AVAILABLE">Available from manufacturer</option>
+            <option value="DISCONTINUED">Discontinued</option>
+          </select>
+        </Field>
         <Field label="Colour code (as printed)">
           <input value={colourCode} onChange={(e) => setColourCode(e.target.value)} className={inputClass} />
         </Field>

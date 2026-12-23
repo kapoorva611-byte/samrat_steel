@@ -1,3 +1,4 @@
+import { stockImports } from "./stockImports.routes.js";
 import { Router } from "express";
 import { prisma } from "../../db.js";
 import { AppError } from "../../errors.js";
@@ -18,6 +19,7 @@ import {
 } from "./stock.schemas.js";
 
 export const stockRouter = Router();
+stockRouter.use("/imports", requirePermission("stock.manage"), stockImports);
 
 function parsePositiveId(value: unknown, label: string) {
   const id = Number(value);
@@ -238,9 +240,13 @@ stockRouter.get(
     orderBy: { name: "asc" },
   });
 
+  const history=req.query.counts==="true"?await prisma.stockMovement.findMany({
+    where:{variantId,godownId:{in:godowns.map(g=>g.id)}},select:{godownId:true},distinct:["godownId"]
+  }):[];
   const perGodown = godowns.map((g) => ({
     godownId: g.id,
     godown: g.name,
+    ...(req.query.counts==="true"&&{counted:history.some(h=>h.godownId===g.id)||variant.stockLevels.some(l=>l.godownId===g.id && (l.quantity>0||l.countedAt))}),
     quantity:
       variant.stockLevels.find((level) => level.godownId === g.id)?.quantity ?? 0,
   }));
@@ -306,9 +312,12 @@ stockRouter.get("/summary", requirePermission("stock.view"), async (req, res) =>
         OR: [
           { name: { contains: search, mode: "insensitive" } },
           { brand: { name: { contains: search, mode: "insensitive" } } },
+          { category: { name: { contains: search, mode: "insensitive" } } },
+          { modelCode: { contains: search, mode: "insensitive" } },
+          { series: { contains: search, mode: "insensitive" } },
           {
             variants: {
-              some: { sku: { contains: search, mode: "insensitive" } },
+              some: { OR: ["sku","colour","colourCode"].map(field => ({ [field]: { contains: search, mode: "insensitive" } })) },
             },
           },
         ],
@@ -320,7 +329,7 @@ stockRouter.get("/summary", requirePermission("stock.view"), async (req, res) =>
       category: true,
       images: {
         orderBy: { position: "asc" },
-        select: { id: true, variantId: true, isPrimary: true, position: true },
+        where:{approvalStatus:"APPROVED"}, select: { id: true, variantId: true, kind:true,isPrimary: true, position: true },
       },
       variants: {
         where: { isActive: true },
@@ -337,6 +346,11 @@ stockRouter.get("/summary", requirePermission("stock.view"), async (req, res) =>
     },
   });
 
+  const history = await prisma.stockMovement.findMany({
+    where: godownFilterId ? { godownId: godownFilterId } : allowedGodownIds ? { godownId: { in: allowedGodownIds } } : {},
+    distinct: ["variantId", "godownId"], select: { variantId: true, godownId: true },
+  });
+  const recorded = new Set(history.map(h => h.variantId + "/" + h.godownId));
   const items = products.map((product) => {
     const variants = product.variants.map((variant) => ({
       variantId: variant.id,
@@ -345,9 +359,11 @@ stockRouter.get("/summary", requirePermission("stock.view"), async (req, res) =>
       colourCode: variant.colourCode,
       swatchHex: variant.swatchHex,
       size: variant.size,
+      counted: variant.stockLevels.some(l => l.quantity > 0 || l.countedAt || recorded.has(variant.id + "/" + l.godownId)),
+      reorderLevel: variant.reorderLevel,
       totalUnits: variant.stockLevels.reduce((sum, level) => sum + level.quantity, 0),
       godowns: variant.stockLevels
-        .filter((level) => level.quantity > 0)
+        .filter(level => level.quantity > 0 || level.countedAt || recorded.has(variant.id + "/" + level.godownId))
         .map((level) => ({
           godownId: level.godownId,
           godown: level.godown.name,

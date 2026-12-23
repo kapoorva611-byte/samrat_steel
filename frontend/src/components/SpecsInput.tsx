@@ -3,7 +3,7 @@ import { secondaryBtn } from "./ui";
 
 export type SpecRow = { label: string; value: string };
 
-export const specsFromJson = (s: Spec[] | null | undefined): SpecRow[] => (s ?? []).map((x) => ({ label: x.label, value: x.value }));
+export const specsFromJson = (s: Spec[] | null | undefined): SpecRow[] => Array.isArray(s) ? s.map(x => ({ label: x.label, value: x.value })) : s && typeof s === "object" && "sourceText" in s ? [{ label: "Details", value: String((s as {sourceText: string}).sourceText) }] : [];
 
 // A row needs both a label and a value. Rows left completely empty are ignored.
 export function specsProblem(rows: SpecRow[]): string | null {

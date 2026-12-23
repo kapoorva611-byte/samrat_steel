@@ -5,6 +5,7 @@ export type BrandColour = {
   id: number;
   brandId: number;
   code: string;
+  swatchImageId?: number | null;
   shortCode: string | null;
   name: string | null;
   swatchHex: string | null;
@@ -26,6 +27,11 @@ export type Spec = { label: string; value: string };
 export type Variant = {
   id: number;
   productId: number;
+  manufacturerAvailability?: "UNCONFIRMED"|"AVAILABLE"|"AVAILABLE_ON_REQUEST"|"DISCONTINUED";
+  total?:number;
+  counted?:boolean;
+  librarySampleId?:number;
+  libraryName?:string|null;
   sku: string;
   colour: string | null;
   colourCode: string | null;
@@ -173,6 +179,8 @@ export type StockSummary = {
     images: ImageRef[];
     totalUnits: number;
     variants: {
+      counted: boolean;
+      reorderLevel: number;
       variantId: number;
       sku: string;
       colour: string | null;

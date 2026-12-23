@@ -38,11 +38,14 @@ export const invoiceSchema = z.object({
 });
 
 export const goodsReceiptSchema = z.object({
+  draft: z.boolean().optional(),
+  correctionOfId: z.number().int().positive().optional(),
   godownId: z.number().int().positive(),
   note: z.string().trim().max(1000).optional(),
   lines: z.array(z.object({
     invoiceLineId: z.number().int().positive(),
-    usableQty: z.number().int().nonnegative(),
+    usableQty: z.number().int().nonnegative().optional(),
+    physicallyReceivedQty: z.number().int().nonnegative().optional(),
     damagedQty: z.number().int().nonnegative().default(0),
     rejectedQty: z.number().int().nonnegative().default(0),
     note: z.string().trim().max(500).optional(),
@@ -51,7 +54,7 @@ export const goodsReceiptSchema = z.object({
 
 export const goodsReceiptDecisionSchema = z.discriminatedUnion("decision", [
   z.object({ decision: z.literal("APPROVE") }),
-  z.object({ decision: z.literal("REJECT"), rejectionReason: z.string().trim().min(1).max(500) }),
+  z.object({ decision: z.enum(["RETURN","REJECT"]), rejectionReason: z.string().trim().min(1).max(500) }),
 ]);
 
 export const invoiceClosureSchema = z.object({

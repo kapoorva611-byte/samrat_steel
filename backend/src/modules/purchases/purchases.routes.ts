@@ -13,7 +13,7 @@ import { AppError } from "../../errors.js";
 export const purchasesRouter = Router();
 purchasesRouter.use("/imports", purchaseImportsRouter);
 
-purchasesRouter.get("/suppliers", requireAnyPermission("purchases.manage", "stock.request"), async (_req, res) => {
+purchasesRouter.get("/suppliers", requirePermission("purchases.manage"), async (_req, res) => {
   res.json(await prisma.supplier.findMany({ where: { isActive: true }, orderBy: { name: "asc" } }));
 });
 
@@ -21,7 +21,7 @@ purchasesRouter.post("/suppliers", requirePermission("purchases.manage"), valida
   res.status(201).json(await createSupplier(req.body));
 });
 
-purchasesRouter.get("/suppliers/:id", requireAnyPermission("purchases.manage", "stock.request", "stock.view"), async (req, res) => {
+purchasesRouter.get("/suppliers/:id", requirePermission("purchases.manage"), async (req, res) => {
   const supplierId = Number(req.params.id);
   if (!Number.isSafeInteger(supplierId) || supplierId <= 0) throw new AppError("Invalid supplier id");
   const allowed = isStockAdmin(req.user!) ? null : await visibleGodownIds(req.user!);
@@ -36,6 +36,7 @@ purchasesRouter.get("/suppliers/:id", requireAnyPermission("purchases.manage", "
           include: {
             variant: { include: { product: true } },
             receiptLines: {
+              where: { goodsReceipt: { status: { not: "DRAFT" } } },
               include: {
                 goodsReceipt: {
                   include: {
@@ -99,7 +100,9 @@ purchasesRouter.get("/invoices", requireAnyPermission("purchases.manage", "stock
       pendingPhysicalQuantity: line.receiptLines.filter((receipt) => receipt.goodsReceipt.status === "PENDING").reduce((total, receipt) => total + receipt.physicallyReceivedQty, 0),
       resolvedQuantity: invoice.resolutions.filter((resolution) => resolution.invoiceLineId === line.id).reduce((total, resolution) => total + resolution.quantityResolved, 0),
       outstandingQuantity: Math.max(0, line.invoiceQuantity - line.receiptLines.reduce((total, receipt) => total + receipt.physicallyReceivedQty, 0) - invoice.resolutions.filter((resolution) => resolution.invoiceLineId === line.id).reduce((total, resolution) => total + resolution.quantityResolved, 0)),
-      hasDiscrepancy: line.receiptLines.some((receipt) => receipt.shortageQty > 0 || receipt.damagedQty > 0 || receipt.rejectedQty > 0) || line.receiptLines.reduce((total, receipt) => total + receipt.physicallyReceivedQty, 0) < line.invoiceQuantity,
+      hasDiscrepancy: line.receiptLines.some(receipt => receipt.damagedQty > 0 || receipt.rejectedQty > 0) ||
+        (line.receiptLines.length > 0 && line.receiptLines.reduce((total, receipt) => total + receipt.physicallyReceivedQty, 0) +
+          invoice.resolutions.filter(resolution => resolution.invoiceLineId === line.id).reduce((total, resolution) => total + resolution.quantityResolved, 0) < line.invoiceQuantity),
       receiptLines: undefined,
     })),
   })));
@@ -117,7 +120,7 @@ purchasesRouter.patch("/invoices/:id/destination", requirePermission("purchases.
   if (invoice.status !== "OPEN" || invoice._count.receipts > 0) throw new AppError("Destination cannot change after goods receipts begin", 409);
   const godown = await prisma.godown.findFirst({ where: { id: req.body.destinationGodownId, isActive: true }, select: { id: true } });
   if (!godown) throw new AppError("Destination godown not found or inactive", 404);
-  res.json(await prisma.purchaseInvoice.update({ where: { id: invoiceId }, data: { destinationGodownId: godown.id }, include: { supplier: true, destinationGodown: true } }));
+  res.json(await prisma.purchaseInvoice.update({ where: { id: invoiceId, status:"OPEN", receipts:{none:{}} }, data: { destinationGodownId: godown.id }, include: { supplier: true, destinationGodown: true } }));
 });
 
 purchasesRouter.get("/invoices/:id/document", requireAnyPermission("purchases.manage", "stock.request"), async (req, res) => {
@@ -148,9 +151,9 @@ purchasesRouter.post("/invoices/:id/receipts", requirePermission("stock.request"
 purchasesRouter.get("/receipts", requireAnyPermission("stock.request", "stock.manage"), async (req, res) => {
   const allowed = isStockAdmin(req.user!) ? null : await visibleGodownIds(req.user!);
   const receipts = await prisma.goodsReceipt.findMany({
-    where: allowed === null ? {} : { godownId: { in: allowed ?? [] } },
+    where: allowed === null ? {status:{not:"DRAFT"}} : { godownId: { in: allowed }, submittedById:req.user!.id },
     orderBy: { submittedAt: "desc" },
-    include: { invoice: { include: { supplier: true } }, godown: true, submittedBy: { select: { id: true, name: true } }, decidedBy: { select: { id: true, name: true } }, lines: { include: { invoiceLine: { include: { variant: { include: { product: true } } } } } } },
+    include: { correction:{select:{id:true}}, invoice: { include: { supplier: true } }, godown: true, submittedBy: { select: { id: true, name: true } }, decidedBy: { select: { id: true, name: true } }, lines: { include: { invoiceLine: { include: { variant: { include: { product: true } } } } } } },
   });
   res.json(receipts);
 });

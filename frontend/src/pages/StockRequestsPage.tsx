@@ -50,6 +50,8 @@ export default function StockRequestsPage() {
   const [reasonText, setReasonText] = useState("");
   const [discrepancyReason, setDiscrepancyReason] = useState("COUNT_MISMATCH");
   const [note, setNote] = useState("");
+  const [returnVariant, setReturnVariant] = useState<number|null>(null);
+  const [returnLocation, setReturnLocation] = useState("");
   const [returnUsable, setReturnUsable] = useState("");
   const [returnDamaged, setReturnDamaged] = useState("");
   const [returnReason, setReturnReason] = useState("");
@@ -66,8 +68,8 @@ export default function StockRequestsPage() {
     onSuccess: () => { setVariantId(null); setQuantity(""); setReasonText(""); setNote(""); refresh(); },
   });
   const submitReturn = useMutation({
-    mutationFn: () => api<StockRequest>("/stock/returns", { method: "POST", body: { variantId, ...(godownId ? { godownId: Number(godownId) } : {}), usableQuantity: Number(returnUsable || 0), damagedQuantity: Number(returnDamaged || 0), reasonText: returnReason.trim(), note: returnNote.trim() || undefined } }),
-    onSuccess: () => { setVariantId(null); setGodownId(""); setReturnUsable(""); setReturnDamaged(""); setReturnReason(""); setReturnNote(""); refresh(); },
+    mutationFn: () => api<StockRequest>("/stock/returns", { method: "POST", body: { variantId:returnVariant, godownId:Number(returnLocation), usableQuantity: Number(returnUsable || 0), damagedQuantity: Number(returnDamaged || 0), reasonText: returnReason.trim(), note: returnNote.trim() || undefined } }),
+    onSuccess: () => { setReturnVariant(null); setReturnLocation(""); setReturnUsable(""); setReturnDamaged(""); setReturnReason(""); setReturnNote(""); refresh(); },
   });
   const decide = useMutation({
     mutationFn: (input: { id: number; body: { decision: "APPROVE"; approvedQuantity: number } | { decision: "REJECT"; rejectionReason: string } }) => api(`/stock/requests/${input.id}/decision`, { method: "POST", body: input.body }),
@@ -82,8 +84,8 @@ export default function StockRequestsPage() {
     submit.mutate();
   }
   return <div className="space-y-5">
-    <PageHeader title={admin ? "Stock approvals" : "My stock requests"} subtitle={admin ? "Review physical counts before they change approved stock." : "Requests stay out of approved stock until an Admin decides."}/>
-    {manager && !admin && <Card><h2 className="mb-4 font-semibold text-gray-900">Submit a request</h2>
+    <PageHeader title={admin ? "Returns and stock approvals" : "Customer Returns"} subtitle={admin ? "Review physical counts before they change approved stock." : "Stock changes only after approval."}/>
+    {manager && !admin && <details><summary className="cursor-pointer text-green-800">Report a stock difference</summary><Card><h2 className="mb-4 font-semibold text-gray-900">Submit a request</h2>
       <div className="mb-4 flex gap-2"><button onClick={() => setType("ADDITION")} className={type === "ADDITION" ? primaryBtn : secondaryBtn}>Extra stock found</button><button onClick={() => setType("DISCREPANCY")} className={type === "DISCREPANCY" ? primaryBtn : secondaryBtn}>Report discrepancy</button></div>
       <form onSubmit={submitForm} className="space-y-4">
         <VariantPicker value={variantId} onChange={setVariantId}/><GodownSelect label="Assigned godown" value={godownId} onChange={setGodownId}/>
@@ -93,13 +95,13 @@ export default function StockRequestsPage() {
         <Field label="Notes"><textarea required value={note} onChange={(event) => setNote(event.target.value)} className={inputClass}/></Field>
         <button disabled={submit.isPending || !variantId || !godownId} className={primaryBtn}>{submit.isPending ? "Submitting..." : "Submit for Admin review"}</button><ErrorText error={submit.error}/>
       </form>
-    </Card>}
+    </Card></details>}
     {canReturn && <Card><h2 className="mb-4 font-semibold text-gray-900">Record a customer return</h2>
-      <form onSubmit={(event) => { event.preventDefault(); if (variantId && returnReason.trim() && (Number(returnUsable) + Number(returnDamaged) > 0)) submitReturn.mutate(); }} className="space-y-4">
-        <VariantPicker value={variantId} onChange={setVariantId}/><GodownSelect label="Return location" value={godownId} onChange={setGodownId}/>
-        <div className="grid gap-4 sm:grid-cols-2"><Field label="Usable units (pending Admin count)"><input type="number" min="0" step="1" value={returnUsable} onChange={(event) => setReturnUsable(event.target.value)} className={inputClass}/></Field><Field label="Damaged units (recorded separately)"><input type="number" min="0" step="1" value={returnDamaged} onChange={(event) => setReturnDamaged(event.target.value)} className={inputClass}/></Field></div>
+      <form onSubmit={(event) => { event.preventDefault(); if (returnVariant && returnReason.trim() && (Number(returnUsable) + Number(returnDamaged) > 0)) submitReturn.mutate(); }} className="space-y-4">
+        <VariantPicker value={returnVariant} onChange={setReturnVariant}/><GodownSelect label="Return location" value={returnLocation} onChange={setReturnLocation}/>
+        <div className="grid gap-4 sm:grid-cols-2"><Field label="Good pieces"><input type="number" min="0" step="1" value={returnUsable} onChange={(event) => setReturnUsable(event.target.value)} className={inputClass}/></Field><Field label="Damaged pieces"><input type="number" min="0" step="1" value={returnDamaged} onChange={(event) => setReturnDamaged(event.target.value)} className={inputClass}/></Field></div>
         <Field label="Return reason"><input required value={returnReason} onChange={(event) => setReturnReason(event.target.value)} className={inputClass}/></Field><Field label="Remarks (optional)"><textarea value={returnNote} onChange={(event) => setReturnNote(event.target.value)} className={inputClass}/></Field>
-        <button disabled={submitReturn.isPending || !variantId || !returnReason.trim() || Number(returnUsable) + Number(returnDamaged) <= 0} className={primaryBtn}>{submitReturn.isPending ? "Submitting..." : "Submit return for Admin approval"}</button><ErrorText error={submitReturn.error}/>
+        <button disabled={submitReturn.isPending || !returnVariant || !returnReason.trim() || Number(returnUsable) + Number(returnDamaged) <= 0} className={primaryBtn}>{submitReturn.isPending ? "Submitting..." : "Send return for approval"}</button><ErrorText error={submitReturn.error}/>{submitReturn.isSuccess&&<p role="status" className="text-green-700">Return sent for approval.</p>}
       </form>
     </Card>}
     {requests.isLoading && <Loading/>}<ErrorText error={requests.error ?? decide.error}/>

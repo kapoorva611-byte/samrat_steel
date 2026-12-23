@@ -1,3 +1,4 @@
+import type { Prisma } from "../../generated/prisma/client.js";
 import { prisma } from "../../db.js";
 import { AppError } from "../../errors.js";
 
@@ -383,6 +384,10 @@ type AdjustStockInput = {
 };
 
 export async function adjustStock(input: AdjustStockInput) {
+  return prisma.$transaction(tx => adjustInTransaction(tx, input));
+}
+
+export async function adjustInTransaction(tx: Prisma.TransactionClient, input: AdjustStockInput, referenceId?: string) {
   const { userId, variantId, godownId, quantityChange, reason, note } = input;
 
   if (!Number.isInteger(variantId) || !Number.isInteger(godownId)) {
@@ -401,41 +406,40 @@ export async function adjustStock(input: AdjustStockInput) {
     throw new AppError("A note explaining the adjustment is required");
   }
 
-  return prisma.$transaction(async (tx) => {
-    if (quantityChange < 0) {
-      const amount = -quantityChange;
+  if (quantityChange < 0) {
+    const amount = -quantityChange;
 
-      const taken = await tx.stockLevel.updateMany({
-        where: { variantId, godownId, quantity: { gte: amount } },
-        data: { quantity: { decrement: amount } },
-      });
-
-      if (taken.count === 0) {
-        const current = await tx.stockLevel.findUnique({
-          where: { variantId_godownId: { variantId, godownId } },
-        });
-        throw new AppError(
-          `Not enough stock. Only ${current?.quantity ?? 0} in this godown`,
-          409,
-        );
-      }
-    } else {
-      await tx.stockLevel.upsert({
-        where: { variantId_godownId: { variantId, godownId } },
-        update: { quantity: { increment: quantityChange } },
-        create: { variantId, godownId, quantity: quantityChange },
-      });
-    }
-
-    return tx.stockMovement.create({
-      data: {
-        variantId,
-        godownId,
-        createdById: userId,
-        quantityChange,
-        reason,
-        note: note.trim(),
-      },
+    const taken = await tx.stockLevel.updateMany({
+      where: { variantId, godownId, quantity: { gte: amount } },
+      data: { quantity: { decrement: amount } },
     });
+
+    if (taken.count === 0) {
+      const current = await tx.stockLevel.findUnique({
+        where: { variantId_godownId: { variantId, godownId } },
+      });
+      throw new AppError(
+        `Not enough stock. Only ${current?.quantity ?? 0} in this godown`,
+        409,
+      );
+    }
+  } else {
+    await tx.stockLevel.upsert({
+      where: { variantId_godownId: { variantId, godownId } },
+      update: { quantity: { increment: quantityChange } },
+      create: { variantId, godownId, quantity: quantityChange },
+    });
+  }
+
+  return tx.stockMovement.create({
+    data: {
+      variantId,
+      godownId,
+      createdById: userId,
+      quantityChange,
+      reason,
+      note: note.trim(),
+      ...(referenceId && { referenceId, referenceType: "STOCK_IMPORT" }),
+    },
   });
 }

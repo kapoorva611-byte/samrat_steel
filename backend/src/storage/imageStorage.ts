@@ -75,8 +75,14 @@ export async function readImage(key: string, size: ImageSize): Promise<Buffer> {
   return Buffer.from(await result.Body.transformToByteArray());
 }
 
+// Image-free spreadsheets stay local even when an optional image bucket is configured.
+function importStore(key: string) {
+  if (!/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(key)) throw new Error("Invalid document key");
+  return key.startsWith("local-sheet-") ? null : objectStore();
+}
+
 export async function saveObject(key: string, body: Buffer, contentType: string) {
-  const store = objectStore();
+  const store = importStore(key);
   if (!store) {
     const target = path.resolve(process.env.UPLOAD_DIR ?? "uploads", "catalogue-imports", key);
     await fs.mkdir(path.dirname(target), { recursive: true });
@@ -87,7 +93,7 @@ export async function saveObject(key: string, body: Buffer, contentType: string)
 }
 
 export async function removeObject(key: string) {
-  const store = objectStore();
+  const store = importStore(key);
   if (!store) {
     await fs.rm(path.resolve(process.env.UPLOAD_DIR ?? "uploads", "catalogue-imports", key), { force: true });
     return;
@@ -97,7 +103,7 @@ export async function removeObject(key: string) {
 }
 
 export async function readObject(key: string): Promise<Buffer> {
-  const store = objectStore();
+  const store = importStore(key);
   if (!store) return fs.readFile(path.resolve(process.env.UPLOAD_DIR ?? "uploads", "catalogue-imports", key));
   const result = await store.s3.send(new GetObjectCommand({ Bucket: store.bucket, Key: `catalogue-imports/${key}` }));
   if (!result.Body) throw new Error("Catalogue object is empty");
