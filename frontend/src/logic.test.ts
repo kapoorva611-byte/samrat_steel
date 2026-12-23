@@ -4,7 +4,7 @@ import { dimensionsFromJson, dimensionsToPatch, dimensionsToPayload, emptyDimens
 import { specsProblem, specsToPatch, specsToPayload } from "./components/SpecsInput";
 import { swatchState } from "./components/Swatch";
 import { formatDimensions, variantLabel } from "./format";
-import { pickImageId, sampleImageId } from "./images";
+import { pickImageId, productPhotos, sampleImageId } from "./images";
 import type { BrandColour } from "./types";
 
 const palette: BrandColour[] = [
@@ -86,6 +86,18 @@ describe("dimensions and specifications", () => {
 });
 
 describe("swatches and photos", () => {
+  it("keeps approved covers first and never borrows a different variant's photo", () => {
+    const draft = { id: 5, importId: 3, revision: "v2", productId: 1, variantId: null, brand: "Oak",
+      name: "Chair", modelCode: null, sku: null, page: 2, sheet: null, row: null };
+    const cover = { id: 5, variantId: null, kind: "PHOTO" as const, isPrimary: true, position: 1 };
+    const blue = { ...cover, id: 6, variantId: 12, isPrimary: false };
+    expect(productPhotos([blue, cover], [draft], 12).map((p) => p.thumb)).toEqual([
+      "/api/images/6/thumb", "/api/images/5/thumb", "/api/catalogue-imports/3/images/5/preview?size=thumb&revision=v2",
+    ]);
+    expect(productPhotos([blue], [{ ...draft, variantId: 12 }], 13)).toEqual([]);
+    expect(productPhotos([], [draft], 13)[0].pending).toBe(true);
+    expect(productPhotos([blue, cover])[0].thumb).toBe("/api/images/5/thumb");
+  });
   it("is verified only with a sample, approximate only with a valid colour, otherwise unknown", () => {
     expect(swatchState("#56453c", 9)).toBe("verified");
     expect(swatchState("#56453c", null)).toBe("approximate");

@@ -52,10 +52,21 @@ export type Proposal = {
   variants: Variant[];
 };
 const key = (...parts: (string | null | undefined)[]) => JSON.stringify(parts.map(normal));
-export async function catalogueIndex(db: Prisma.TransactionClient) {
+export async function catalogueIndex(db: Prisma.TransactionClient, proposals: Proposal[]) {
+  // Only load detailed records that could match this batch. Keep the same
+  // trimmed case-insensitive comparisons, including global SKU conflicts.
+  const keys = (values: (string | undefined | null)[]) => [...new Set(values.map(normal).filter(Boolean))];
+  const names = keys(proposals.map(p => p.name));
+  const codes = keys(proposals.map(p => p.modelCode));
+  const skuKeys = keys(proposals.flatMap(p => p.variants?.map(v => v.sku) ?? []));
+  const candidates = await db.$queryRaw<{ id: number }[]>`
+    SELECT id FROM products WHERE lower(trim(name)) = ANY(${names}::text[])
+      OR lower(trim("modelCode")) = ANY(${codes}::text[])
+    UNION SELECT "productId" FROM product_variants WHERE lower(trim(sku)) = ANY(${skuKeys}::text[])`;
   const brands = await db.brand.findMany({ select: { id: true, name: true } });
   const categories = await db.category.findMany({ select: { id: true, name: true } });
   const products = await db.product.findMany({
+    where: { id: { in: candidates.map(c => c.id) } },
     select: {
       id: true,
       name: true,
@@ -138,7 +149,6 @@ export async function catalogueIndex(db: Prisma.TransactionClient) {
 
 export async function planCatalogue(db: Prisma.TransactionClient, rows: TabularRow[]) {
   if (!rows.length || rows.length > 20000) throw new AppError("Provide 1 to 20,000 catalogue rows");
-  const match = await catalogueIndex(db);
   const groups = new Map<string, { data: Proposal; rows: TabularRow[]; errors: string[] }>();
   const codes = new Map<string, string>(),
     names = new Map<string, string>(),
@@ -201,6 +211,7 @@ export async function planCatalogue(db: Prisma.TransactionClient, rows: TabularR
     if (Object.keys(variant).length) data.variants.push(variant);
   }
   const targets = new Set<number>();
+  const match = await catalogueIndex(db, [...groups.values()].map(g => g.data));
   return [...groups.values()].map(({ data, rows, errors }) => {
     if (!data.variants.length) data.variants.push({});
     const parsed = createProductSchema.safeParse({ ...data, brandId: 1, categoryId: 1 });

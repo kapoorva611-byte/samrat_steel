@@ -53,7 +53,9 @@ export const goodsReceiptSchema = z.object({
 });
 
 export const goodsReceiptDecisionSchema = z.discriminatedUnion("decision", [
-  z.object({ decision: z.literal("APPROVE") }),
+  z.object({ decision: z.literal("APPROVE"), links: z.array(z.object({
+    invoiceLineId: z.number().int().positive(), variantId: z.number().int().positive(),
+  })).max(500).optional() }),
   z.object({ decision: z.enum(["RETURN","REJECT"]), rejectionReason: z.string().trim().min(1).max(500) }),
 ]);
 

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { describe, it, expect, beforeEach, afterAll } from "vitest";
 import request from "supertest";
 import sharp from "sharp";
+import { processImage } from "./image.processing.js";
 import { app } from "../../app.js";
 import { prisma } from "../../db.js";
 import { imagePath, saveObject } from "../../storage/imageStorage.js";
@@ -33,7 +34,18 @@ afterAll(async () => {
   await prisma.$disconnect();
 });
 
-describe("product photos (unchanged behaviour)", () => {
+describe("product photos", () => {
+  it("limits WebP dimensions, generates small previews and never enlarges a small photo", async () => {
+    for (const [width, height] of [[1600, 900], [32, 20]] as const) {
+      const source = await sharp({ create: { width, height, channels: 3, background: "#999933" } }).png().toBuffer();
+      const { medium, thumb } = await processImage(source, "chair.png");
+      expect(await sharp(medium).metadata()).toMatchObject({
+        format: "webp", width: Math.min(800, width), height: Math.min(450, height),
+      });
+      expect(await sharp(thumb).metadata()).toMatchObject({ format: "webp", width: Math.min(200, width) });
+      expect(medium.length).toBeLessThan(100 * 1024);
+    }
+  });
   it("does not use hard-coded credentials when object storage credentials are incomplete", async () => {
     const previous = {
       endpoint: process.env.OBJECT_STORAGE_ENDPOINT,
@@ -64,7 +76,10 @@ describe("product photos (unchanged behaviour)", () => {
     expect(res.body[0].fileKey).toBeUndefined();
     const row = await prisma.productImage.findFirstOrThrow();
     expect(fs.existsSync(imagePath(row.fileKey, "thumb"))).toBe(true);
-    await agent.get(`/api/images/${row.id}/thumb`).expect(200).expect("Content-Type", /image\/webp/);
+    await agent.get(`/api/images/${row.id}/thumb`).expect(200)
+      .expect("Content-Type", /image\/webp/).expect("Cache-Control", /private/).expect("Vary", /Cookie/);
+    await agent.post(`/api/products/${productId}/images`).attach("images", await photo(), "retry.png").expect(201);
+    expect(await prisma.productImage.count()).toBe(1);
   });
   it("refuses files that are not photos", async () => {
     const agent = await loginWith(["catalogue.manage"]);
@@ -77,9 +92,11 @@ describe("product photos (unchanged behaviour)", () => {
     await agent.post(`/api/products/${productId}/images`).attach("images", png, "a.png").attach("images", png, "b.png").expect(201);
     const [first, second] = await prisma.productImage.findMany({ orderBy: { position: "asc" } });
     expect(first!.isPrimary).toBe(true);
+    expect(imagePath(first!.fileKey, "medium")).toBe(imagePath(second!.fileKey, "medium"));
     await agent.patch(`/api/images/${second!.id}`).send({ isPrimary: true }).expect(200);
     expect(await prisma.productImage.count({ where: { isPrimary: true } })).toBe(1);
     await agent.delete(`/api/images/${second!.id}`).expect(200);
+    expect(fs.existsSync(imagePath(first!.fileKey, "medium"))).toBe(true);
     expect((await prisma.productImage.findUniqueOrThrow({ where: { id: first!.id } })).isPrimary).toBe(true);
   });
   it("reorders photos", async () => {

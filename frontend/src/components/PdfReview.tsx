@@ -1,3 +1,4 @@
+import { useText } from "../language";
 import { useState, type PointerEvent } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -22,6 +23,7 @@ type Row = {
   rowKey: string;
   status: string;
   resultProductId: number | null;
+  reviewedAt: string | null;
   error: string | null;
   extractedData: Model;
   reviewedData: Model | null;
@@ -85,6 +87,7 @@ const thumb = (batch: number, img: Image) =>
   encodeURIComponent(img.extractionMetadata.replacementName ?? "");
 
 export function PdfUpload({ select }: { select: (id: number) => void }) {
+  const tr = useText();
   const [brand, setBrand] = useState(""),
     [category, setCategory] = useState("");
   const brands = useBrands(),
@@ -146,7 +149,7 @@ export function PdfUpload({ select }: { select: (id: number) => void }) {
           disabled={!brand.trim() || !file || upload.isPending}
           onClick={() => upload.mutate()}
         >
-          {upload.isPending ? "Uploading…" : "Read catalogue"}
+          {upload.isPending ? tr("Uploading…") : tr("Read catalogue")}
         </button>
         <p className="text-sm text-gray-600">
           Up to 100 MB. You can leave this page and return from import history.
@@ -160,6 +163,7 @@ export function PdfUpload({ select }: { select: (id: number) => void }) {
 
 type Refresh = { refresh: () => void };
 function EditModel({ batch, row, close, refresh }: { batch: number; row: Row; close: () => void } & Refresh) {
+  const tr = useText();
   const [model, set] = useState(dataOf(row));
   const [overwrite, choose] = useState(row.matchInfo.overwrite);
   const update = useMutation({
@@ -174,11 +178,11 @@ function EditModel({ batch, row, close, refresh }: { batch: number; row: Row; cl
     },
   });
   const fields = {
-    name: "Product",
-    category: "Category",
-    modelCode: "Model code",
-    series: "Series",
-    description: "Description",
+    name: tr("Product"),
+    category: tr("Category"),
+    modelCode: tr("Model code"),
+    series: tr("Series"),
+    description: tr("Description"),
   };
   return (
     <div className="space-y-3 border-t border-gray-200 pt-3">
@@ -191,7 +195,7 @@ function EditModel({ batch, row, close, refresh }: { batch: number; row: Row; cl
           />
         </Field>
       ))}
-      <b>Specifications</b>
+      <b>{tr("Specifications")}</b>
       {model.specifications.map((spec, i) => (
         <div className="flex gap-1" key={i}>
           {(["label", "value"] as const).map((k) => (
@@ -214,7 +218,7 @@ function EditModel({ batch, row, close, refresh }: { batch: number; row: Row; cl
             className="text-red-700"
             onClick={() => set({ ...model, specifications: model.specifications.filter((_, j) => j !== i) })}
           >
-            Remove
+            {tr("Remove")}
           </button>
         </div>
       ))}
@@ -232,7 +236,7 @@ function EditModel({ batch, row, close, refresh }: { batch: number; row: Row; cl
               key={k}
               aria-label={k}
               className={inputClass}
-              placeholder={k === "colourCode" ? "Colour code" : k}
+              placeholder={k === "colourCode" ? tr("Colour code") : k}
               value={v[k] ?? ""}
               onChange={(e) =>
                 set({
@@ -253,7 +257,7 @@ function EditModel({ batch, row, close, refresh }: { batch: number; row: Row; cl
               })
             }
           >
-            {model.variants.length > 1 ? "Remove" : "Clear"}
+            {model.variants.length > 1 ? tr("Remove") : tr("Clear")}
           </button>
         </div>
       ))}
@@ -278,12 +282,12 @@ function EditModel({ batch, row, close, refresh }: { batch: number; row: Row; cl
       ))}
       <div className="flex flex-wrap gap-2">
         <button className={secondaryBtn} disabled={update.isPending} onClick={() => update.mutate(false)}>
-          Save draft
+          {tr("Save draft")}
         </button>
         <button disabled={update.isPending} className={primaryBtn} onClick={() => update.mutate(true)}>
-          Verify model
+          {tr("Verify model")}
         </button>
-        <button onClick={close}>Cancel</button>
+        <button onClick={close}>{tr("Cancel")}</button>
       </div>
       <ErrorText error={update.error} />
     </div>
@@ -399,6 +403,7 @@ function Crop({ batch, row, refresh }: { batch: PdfBatch; row: Row } & Refresh) 
 }
 
 function Photo({ batch, img, refresh }: { batch: number; img: Image } & Refresh) {
+  const tr = useText();
   const [search, find] = useState("");
   const [productId, pick] = useState(img.proposedProductId ?? 0);
   const [variantId, variant] = useState(img.proposedVariantId ?? 0);
@@ -506,7 +511,7 @@ function Photo({ batch, img, refresh }: { batch: number; img: Image } & Refresh)
             grant(false);
           }}
         >
-          <option value="">{sample ? "Choose a colour" : "Whole product"}</option>
+          <option value="">{sample ? "Choose a colour" : tr("Whole product")}</option>
           {target.data.variants.map((v) => (
             <option key={v.id} value={v.id}>
               {[v.colourCode, v.colour, v.size, v.sku].filter(Boolean).join(" · ")}
@@ -529,10 +534,10 @@ function Photo({ batch, img, refresh }: { batch: number; img: Image } & Refresh)
         disabled={!rights || !target.data || (sample && !variantId) || save.isPending}
         onClick={() => save.mutate("APPROVE")}
       >
-        {sample ? "Approve swatch" : "Approve photo"}
+        {sample ? "Approve swatch" : tr("Approve photo")}
       </button>
       <button className="ml-3 text-red-700" disabled={save.isPending} onClick={() => save.mutate("REJECT")}>
-        Remove
+        {tr("Remove")}
       </button>
       <ErrorText error={save.error ?? target.error ?? searchResults.error} />
     </div>
@@ -562,6 +567,10 @@ function Palette({ batch, images, refresh }: { batch: number; images: Image[] } 
         Uncheck incorrect samples. Existing colours are kept. A colour becomes available on a model only when
         its code is listed on that model.
       </p>
+      <button className={secondaryBtn} disabled={approve.isPending} onClick={() => {
+        skip(exclude.length ? [] : images.map((i) => i.id));
+        grant(false);
+      }}>{exclude.length ? "Select all colours" : "Clear colour selection"}</button>
       <div className="grid max-h-80 grid-cols-2 gap-3 overflow-auto py-3 md:grid-cols-3">
         {images.map((img) => (
           <label key={img.id} className="flex items-center gap-2 text-sm">
@@ -606,6 +615,7 @@ function ModelCard({
   images,
   refresh,
 }: { batch: PdfBatch; row: Row; images: Image[] } & Refresh) {
+  const tr = useText();
   const [edit, toggle] = useState(false),
     [media, review] = useState(false);
   const info = row.matchInfo,
@@ -664,7 +674,7 @@ function ModelCard({
           {p.brand} · {p.category}
         </p>
         <p className="text-gray-500">
-          {info.productId ? "Existing model" : "New model"} · {info.newVariants} new options
+          {info.productId ? tr("Existing model") : tr("New model")} · {info.newVariants} new options
         </p>
       </div>
       {p.description && <p>{p.description}</p>}
@@ -700,7 +710,7 @@ function ModelCard({
           </button>
           {row.status !== "REJECTED" && (
             <button disabled={skip.isPending} className="text-red-700" onClick={() => skip.mutate()}>
-              Skip model
+              {tr("Skip model")}
             </button>
           )}
         </div>
@@ -715,7 +725,7 @@ function ModelCard({
       )}
       {!!pending.length && (
         <button className="font-medium text-green-800" onClick={() => review(!media)}>
-          {media ? "Hide images" : "Review images"} ({pending.length})
+          {media ? "Hide images" : tr("Review images")} ({pending.length})
         </button>
       )}
       {media &&
@@ -727,6 +737,7 @@ function ModelCard({
 }
 
 export default function PdfReview({ batch, refresh }: { batch: PdfBatch } & Refresh) {
+  const tr = useText();
   const client = useQueryClient();
   const [tab, filter] = useState("All"),
     [page, turn] = useState(0);
@@ -734,6 +745,9 @@ export default function PdfReview({ batch, refresh }: { batch: PdfBatch } & Refr
   const complete = p.state === "READY";
   const rows = batch.rows;
   const pending = rows.filter((r) => r.status === "PENDING" || r.status === "ERROR");
+  const candidates = pending.filter((row) => !row.error && row.status === "PENDING" &&
+    !row.matchInfo.overwrite?.length && !Object.keys(row.matchInfo.changes ?? {}).length &&
+    !row.matchInfo.warning?.startsWith("Repeated model"));
   const ready = rows.filter((r) => r.status === "APPROVED");
   const matched = complete ? rows.filter((r) => r.matchInfo.productId).length : (p.matched ?? 0);
   const modelCount = complete ? rows.length : (p.models ?? 0);
@@ -757,6 +771,12 @@ export default function PdfReview({ batch, refresh }: { batch: PdfBatch } & Refr
     ])
       void client.invalidateQueries({ queryKey: [key] });
   };
+  const verify = useMutation({
+    mutationFn: () => api<{ verified: number; skipped: number }>(pdf + "/" + batch.id + "/verify-all", {
+      method: "POST", body: { rows: candidates.map(({ id, reviewedAt }) => ({ id, reviewedAt })) },
+    }),
+    onSuccess: () => { refresh(); filter("Ready"); turn(0); },
+  });
   const approve = useMutation({
     mutationFn: () =>
       api<{ imported: number }>(root + "/" + batch.id + "/finalize", {
@@ -797,7 +817,7 @@ export default function PdfReview({ batch, refresh }: { batch: PdfBatch } & Refr
               ? "Reading pages"
               : p.state === "STOPPED"
                 ? "Stopped"
-                : "Review"}{" "}
+                : tr("Review")}{" "}
           · {p.done.length} of {p.total || "…"} pages
         </p>
         <progress className="my-3 w-full accent-green-800" value={p.done.length} max={p.total || 1} />
@@ -839,22 +859,28 @@ export default function PdfReview({ batch, refresh }: { batch: PdfBatch } & Refr
             Retry unfinished pages {p.failed.join(", ")}
           </button>
         )}
-        <ErrorText error={approve.error ?? retry.error} />
+        <ErrorText error={approve.error ?? retry.error ?? verify.error} />
         {complete && (
           <>
             <p className="mb-3 text-sm text-stone-600">
               Check suggestions below. Photos and colour samples need separate approval. Unverified models
               stay in your draft.
             </p>
+            {candidates.length > 0 && <button className={secondaryBtn + " mb-2 mr-2"}
+              disabled={verify.isPending || approve.isPending} onClick={() => {
+                if (window.confirm("Have you reviewed all " + candidates.length + " suggested models across all pages? Duplicates and conflicting edits stay for individual review."))
+                  verify.mutate();
+              }}>{verify.isPending ? "Verifying…" : "Verify all eligible models (" + candidates.length + ")"}</button>}
+            {verify.data && <p role="status" className="mb-2 text-sm">{verify.data.verified} verified · {verify.data.skipped} need individual review</p>}
             <button
               className={primaryBtn}
-              disabled={!ready.length || approve.isPending}
+              disabled={!ready.length || approve.isPending || verify.isPending}
               onClick={() => {
                 if (window.confirm("Import " + ready.length + " verified models? Stock will not change."))
                   approve.mutate();
               }}
             >
-              {approve.isPending ? "Saving…" : "Approve all verified products (" + ready.length + ")"}
+              {approve.isPending ? tr("Saving…") : "Approve all verified products (" + ready.length + ")"}
             </button>
             {approve.data && (
               <p role="status" className="mt-2 text-green-800">
@@ -908,7 +934,7 @@ export default function PdfReview({ batch, refresh }: { batch: PdfBatch } & Refr
           {pages > 1 && (
             <div className="flex items-center gap-3">
               <button className={secondaryBtn} disabled={!current} onClick={() => turn(current - 1)}>
-                Previous
+                {tr("Previous")}
               </button>
               {current + 1} of {pages}
               <button
@@ -916,7 +942,7 @@ export default function PdfReview({ batch, refresh }: { batch: PdfBatch } & Refr
                 disabled={current + 1 >= pages}
                 onClick={() => turn(current + 1)}
               >
-                Next
+                {tr("Next")}
               </button>
             </div>
           )}

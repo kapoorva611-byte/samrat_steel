@@ -73,9 +73,10 @@ async function assertProductIsNew(
   name: string,
   modelCode?: string | null,
   exceptId?: number,
+  db: Prisma.TransactionClient = prisma,
 ) {
   const notThis = exceptId ? { id: { not: exceptId } } : {};
-  const sameName = await prisma.product.findFirst({
+  const sameName = await db.product.findFirst({
     where: {
       brandId,
       categoryId,
@@ -94,7 +95,7 @@ async function assertProductIsNew(
     );
   }
   if (modelCode) {
-    const sameCode = await prisma.product.findFirst({
+    const sameCode = await db.product.findFirst({
       where: { brandId, modelCode: { equals: modelCode, mode: "insensitive" }, ...notThis },
       select: { name: true },
     });
@@ -273,20 +274,17 @@ productsRouter.get("/", requirePermission("catalogue.view"), async (req, res) =>
     }),
     prisma.product.count({ where }),
   ]);
-  const samples = stock
-    ? await prisma.brandColour.findMany({
+  const samples = await prisma.brandColour.findMany({
         where: {
           brandId: { in: [...new Set(items.map((p) => p.brandId))] },
           code: { in: [...new Set(items.flatMap((p) => p.variants.map((v) => v.colourCode ?? "")))] },
-          swatchImageId: { not: null },
+          swatchImage: { reviewStatus: "APPROVED", rightsStatus: "VERIFIED" },
         },
         select: { id: true, code: true, name: true, brandId: true },
-      })
-    : [];
+      });
   const byBrand = new Map(samples.map((c) => [c.brandId + "/" + c.code, c]));
   res.json({
-    items: stock
-      ? items.map((p) => ({
+    items: items.map((p) => ({
           ...p,
           variants: p.variants.map((v) => {
             const { stockLevels, stockMovements, ...variant } = v as typeof v & {
@@ -301,12 +299,13 @@ productsRouter.get("/", requirePermission("catalogue.view"), async (req, res) =>
                   librarySampleId: sample.id,
                   libraryName: sample.name,
                 }),
-              total: stockLevels.reduce((n, l) => n + l.quantity, 0),
-              counted: stockLevels.some((l) => l.countedAt || l.quantity > 0) || stockMovements.length > 0,
+              ...(stock && {
+                total: stockLevels.reduce((n, l) => n + l.quantity, 0),
+                counted: stockLevels.some((l) => l.countedAt || l.quantity > 0) || stockMovements.length > 0,
+              }),
             };
           }),
-        }))
-      : items,
+        })),
     total,
     page,
     pageSize,
@@ -343,9 +342,10 @@ productsRouter.post(
     assertCanEnterCosts(req.user!.permissions, variants);
     assertDistinctOptions(variants);
     await assertSkusFree(variants);
-    await assertProductIsNew(brandId, categoryId, name, modelCode);
-
     const created = await prisma.$transaction(async (tx) => {
+      // Match the import lock so an invoice approval cannot create this model between check and save.
+      await tx.$executeRaw`LOCK TABLE products, product_variants IN SHARE ROW EXCLUSIVE MODE`;
+      await assertProductIsNew(brandId, categoryId, name, modelCode, undefined, tx);
       const product = await tx.product.create({
         data: {
           name,
@@ -381,17 +381,13 @@ productsRouter.post(
     const { variants } = req.body as ReturnType<typeof addVariantsSchema.parse>;
     assertCanEnterCosts(req.user!.permissions, variants);
 
-    const product = await prisma.product.findUnique({
-      where: { id: productId },
-      include: { variants: true },
-    });
-    if (!product) throw new AppError("Product not found", 404);
-
-    assertDistinctOptions(variants, product.variants);
     await assertSkusFree(variants);
-
-    const start = product.variants.length;
     await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`LOCK TABLE product_variants IN SHARE ROW EXCLUSIVE MODE`;
+      const product = await tx.product.findUnique({ where: { id: productId }, include: { variants: true } });
+      if (!product) throw new AppError("Product not found", 404);
+      assertDistinctOptions(variants, product.variants);
+      const start = product.variants.length;
       for (let i = 0; i < variants.length; i++) {
         const variant = variants[i]!;
         await createVariant(

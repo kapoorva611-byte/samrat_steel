@@ -1,5 +1,9 @@
+import { useText } from "../language";
+import { usePendingPhotos } from "../hooks";
+import PhotoReview from "../components/PhotoReview";
 import PdfReview, { PdfUpload, type PdfBatch } from "../components/PdfReview";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
+import { useAuth } from "../auth";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, apiUpload } from "../api";
@@ -52,7 +56,11 @@ type Batch = {
 };
 
 export default function CatalogueImportsPage() {
-  const [pdf, setPdf] = useState(() => new URLSearchParams(location.search).has("pdf"));
+  const tr = useText();
+  const { can } = useAuth();
+  const pending = usePendingPhotos();
+  const [params, setParams] = useSearchParams();
+  const pdf = params.has("pdf");
   const [selected, setSelected] = useState<number | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [productIds, setProductIds] = useState<Record<number, string>>({});
@@ -73,6 +81,8 @@ export default function CatalogueImportsPage() {
     enabled: currentId !== null,
   });
   const refresh = () => {
+    client.invalidateQueries({ queryKey: ["pending-photos"] });
+    client.invalidateQueries({ queryKey: ["product-images"] });
     client.invalidateQueries({ queryKey: ["catalogue-imports"] });
     client.invalidateQueries({ queryKey: ["catalogue-import", currentId] });
   };
@@ -138,18 +148,21 @@ export default function CatalogueImportsPage() {
   const errors = classicRows.filter((r) => r.error);
   return (
     <div>
-      <PageHeader title="Import products" subtitle="New models start with zero recorded stock.">
+      <PageHeader title={tr("Upload catalogue")} subtitle="Import product details and photos. New models start with zero recorded stock.">
         <Link to="/products/new" className={secondaryBtn}>
-          Add product manually
+          {tr("Add product manually")}
         </Link>
       </PageHeader>
-      <div className="mb-3 flex gap-2">
-        <button className={pdf ? primaryBtn : secondaryBtn} onClick={() => setPdf(true)}>
-          Upload catalogue PDF
+      <div className="mb-3 flex flex-wrap gap-2">
+        <button className={pdf ? primaryBtn : secondaryBtn} aria-pressed={pdf} onClick={() => setParams({ pdf: "1" })}>
+          {tr("Upload catalogue PDF")}
         </button>
-        <button className={!pdf ? primaryBtn : secondaryBtn} onClick={() => setPdf(false)}>
-          Import Excel
+        <button className={!pdf ? primaryBtn : secondaryBtn} aria-pressed={!pdf} onClick={() => setParams({})}>
+          {tr("Import Excel")}
         </button>
+        {can("stock.view") && can("stock.manage") && (
+          <Link to="/stock?import=1" className={secondaryBtn}>{tr("Import stock quantities")}</Link>
+        )}
       </div>
       {pdf ? (
         <PdfUpload
@@ -162,7 +175,7 @@ export default function CatalogueImportsPage() {
       ) : (
         <>
           <a className={secondaryBtn} href="/api/catalogue-imports/template">
-            Download Excel template
+            {tr("Download Excel template")}
           </a>
           <Card className="mb-5">
             <p className="mb-3 text-sm">
@@ -171,7 +184,7 @@ export default function CatalogueImportsPage() {
             </p>
             <div className="flex flex-wrap items-center gap-3">
               <input
-                aria-label="Catalogue file"
+                aria-label={tr("Catalogue file")}
                 type="file"
                 accept=".csv,.xlsx"
                 onChange={(e) => setFile(e.target.files?.[0] ?? null)}
@@ -181,17 +194,17 @@ export default function CatalogueImportsPage() {
                 disabled={!file || upload.isPending}
                 onClick={() => upload.mutate()}
               >
-                {upload.isPending ? "Reading…" : "Preview products"}
+                {upload.isPending ? tr("Reading…") : tr("Preview products")}
               </button>
             </div>
             <ErrorText error={upload.error} />
           </Card>
         </>
       )}
-      <ErrorText error={batches.error ?? batch.error} />
+      <ErrorText error={batches.error ?? batch.error ?? pending.error} />
       <div className="grid gap-5 lg:grid-cols-[240px_minmax(0,1fr)]">
         <Card>
-          <h2 className="mb-3 font-semibold">Import history</h2>
+          <h2 className="mb-3 font-semibold">{tr("Import history")}</h2>
           <div className="space-y-2">
             {batches.data?.map((item) => (
               <button
@@ -211,6 +224,8 @@ export default function CatalogueImportsPage() {
           </div>
         </Card>
         <div className="min-w-0 space-y-5">
+          <PhotoReview key={"swatches-" + currentId} photos={pending.swatches.filter((p) => p.importId === currentId)} />
+          <PhotoReview key={currentId} photos={pending.photos.filter((p) => p.importId === currentId)} />
           {batch.data?.pdfProgress ? (
             <PdfReview batch={batch.data} key={batch.data.id} refresh={refresh} />
           ) : (
@@ -227,7 +242,7 @@ export default function CatalogueImportsPage() {
                     disabled={!valid.length || finalize.isPending || reviewRow.isPending}
                     onClick={() => finalize.mutate(batch.data!.id)}
                   >
-                    {finalize.isPending ? "Importing…" : "Approve and import " + valid.length + " models"}
+                    {finalize.isPending ? tr("Importing…") : "Approve and import " + valid.length + " models"}
                   </button>
                   {finalize.isSuccess && finalize.variables === currentId && (
                     <p role="status" className="mt-2 text-green-800">
@@ -259,7 +274,7 @@ export default function CatalogueImportsPage() {
                                 disabled={reviewRow.isPending || finalize.isPending}
                                 onClick={() => reviewRow.mutate(row.id)}
                               >
-                                Skip model
+                                {tr("Skip model")}
                               </button>
                             )}
                           </div>
@@ -270,7 +285,7 @@ export default function CatalogueImportsPage() {
                           <p className="text-green-800">
                             {row.status === "PENDING"
                               ? m.rowNumbers
-                                ? (m.productId ? "Existing model" : "New model") +
+                                ? (m.productId ? tr("Existing model") : tr("New model")) +
                                   " · " +
                                   m.newVariants +
                                   " new variants"
@@ -302,7 +317,7 @@ export default function CatalogueImportsPage() {
                   </div>
                   {limit < classicRows.length && (
                     <button className={secondaryBtn} onClick={() => setLimit(limit + 50)}>
-                      Show more models
+                      {tr("Show more models")}
                     </button>
                   )}
                 </Card>
@@ -318,7 +333,7 @@ export default function CatalogueImportsPage() {
                       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
                         {batch.data.images.map((image) => (
                           <div key={image.id} className="overflow-hidden rounded-lg border border-gray-200">
-                            <img
+                            <img loading="lazy" decoding="async"
                               className="h-44 w-full bg-gray-100 object-contain"
                               src={`/api/catalogue-imports/${currentId}/images/${image.id}/preview`}
                               alt={`Extracted ${image.sourceName}`}
@@ -380,10 +395,10 @@ export default function CatalogueImportsPage() {
                                   checked={rights[image.id] ?? false}
                                   onChange={(e) => setRights({ ...rights, [image.id]: e.target.checked })}
                                 />
-                                I verified usage rights
+                                {tr("I verified usage rights")}
                               </label>
                               <label className="block text-xs">
-                                Replace image
+                                {tr("Replace image")}
                                 <input
                                   disabled={image.reviewStatus !== "PENDING"}
                                   type="file"
@@ -419,7 +434,7 @@ export default function CatalogueImportsPage() {
                                     })
                                   }
                                 >
-                                  Approve image
+                                  {tr("Approve image")}
                                 </button>
                                 <button
                                   disabled={image.reviewStatus !== "PENDING"}
@@ -431,7 +446,7 @@ export default function CatalogueImportsPage() {
                                     })
                                   }
                                 >
-                                  Reject
+                                  {tr("Reject")}
                                 </button>
                               </div>
                             </div>

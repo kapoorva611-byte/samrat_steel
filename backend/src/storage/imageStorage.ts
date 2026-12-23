@@ -1,10 +1,18 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { prisma } from "../db.js";
+import type { Prisma } from "../generated/prisma/client.js";
 import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 
 export type ImageSize = "thumb" | "medium";
 
-const KEY_PATTERN = /^[0-9a-f-]{36}$/;
+const KEY_PATTERN = /^(?:[a-f0-9]{64}_)?[0-9a-f-]{36}$/;
+const contentKey = (key: string) => key.split("_")[0]!;
+
+// The UUID identifies a single attachment. Equal WebP files share the hash prefix on disk.
+export async function lockImageContent(tx: Prisma.TransactionClient, key: string) {
+  await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(40525,hashtext(${contentKey(key)}))`;
+}
 let s3: S3Client | undefined;
 
 function objectStore() {
@@ -31,7 +39,7 @@ export function imageDir() {
 
 export function imageFileName(key: string, size: ImageSize) {
   if (!KEY_PATTERN.test(key)) throw new Error("Invalid image key");
-  return `${key}-${size}.webp`;
+  return `${contentKey(key)}-${size}.webp`;
 }
 
 export function imagePath(key: string, size: ImageSize) {
@@ -41,21 +49,31 @@ export function imagePath(key: string, size: ImageSize) {
 export async function saveImage(key: string, files: { thumb: Buffer; medium: Buffer }) {
   const store = objectStore();
   if (store) {
-    await Promise.all(([["thumb", files.thumb], ["medium", files.medium]] as const).map(([size, body]) =>
+    const writes = await Promise.allSettled(([["thumb", files.thumb], ["medium", files.medium]] as const).map(([size, body]) =>
       store.s3.send(new PutObjectCommand({ Bucket: store.bucket, Key: `images/${imageFileName(key, size)}`, Body: body, ContentType: "image/webp" }))));
+    const failed = writes.find((r) => r.status === "rejected");
+    if (failed) throw failed.reason;
     return;
   }
   await fs.mkdir(imageDir(), { recursive: true });
-  try {
-    await fs.writeFile(imagePath(key, "thumb"), files.thumb);
-    await fs.writeFile(imagePath(key, "medium"), files.medium);
-  } catch (error) {
-    await removeImage(key);
-    throw error;
-  }
+  await fs.writeFile(imagePath(key, "thumb"), files.thumb);
+  await fs.writeFile(imagePath(key, "medium"), files.medium);
 }
 
 export async function removeImage(key: string) {
+  // Imported media belongs to the retained private source and its review history.
+  if (key.startsWith("import-")) return;
+  if (!key.includes("_")) return deleteFiles(key);
+  await prisma.$transaction(async (tx) => {
+    await lockImageContent(tx, key);
+    const other = await tx.productImage.findFirst({
+      where: { fileKey: { startsWith: contentKey(key) } }, select: { id: true },
+    });
+    if (!other) await deleteFiles(key);
+  });
+}
+
+async function deleteFiles(key: string) {
   const store = objectStore();
   if (store) {
     const { DeleteObjectCommand } = await import("@aws-sdk/client-s3");
@@ -103,6 +121,9 @@ export async function removeObject(key: string) {
 }
 
 export async function readObject(key: string): Promise<Buffer> {
+  // Repeated source images alias an immutable original. Replacement versions never use aliases.
+  const shared = /^ref-[0-9a-f-]{36}-([0-9a-f-]{36}\.webp)$/.exec(key);
+  if (shared) key = shared[1]!;
   const store = importStore(key);
   if (!store) return fs.readFile(path.resolve(process.env.UPLOAD_DIR ?? "uploads", "catalogue-imports", key));
   const result = await store.s3.send(new GetObjectCommand({ Bucket: store.bucket, Key: `catalogue-imports/${key}` }));

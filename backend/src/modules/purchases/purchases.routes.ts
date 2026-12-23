@@ -4,6 +4,7 @@ import { prisma } from "../../db.js";
 import { requireAnyPermission, requirePermission } from "../../middleware/auth.js";
 import { validateBody } from "../../middleware/validate.js";
 import { assertAssignedGodown, isStockAdmin, visibleGodownIds } from "../inventory/godownAccess.js";
+import { draftFor } from "./invoiceModels.js";
 import { closePurchaseInvoice, createInvoice, createSupplier, decideGoodsReceipt, submitGoodsReceipt } from "./purchase.service.js";
 import { goodsReceiptDecisionSchema, goodsReceiptSchema, invoiceClosureSchema, invoiceSchema, supplierSchema } from "./purchase.schemas.js";
 import { purchaseImportsRouter } from "./purchaseImports.routes.js";
@@ -95,6 +96,7 @@ purchasesRouter.get("/invoices", requireAnyPermission("purchases.manage", "stock
     ...invoice,
     lines: invoice.lines.map((line) => ({
       ...line,
+      ...(!line.variantId && { newModel: draftFor(invoice.extractionData, line.id) }),
       approvedPhysicalQuantity: line.receiptLines.filter((receipt) => receipt.goodsReceipt.status === "APPROVED").reduce((total, receipt) => total + receipt.physicallyReceivedQty, 0),
       approvedStockQuantity: line.receiptLines.reduce((total, receipt) => total + (receipt.approvedQty ?? 0), 0),
       pendingPhysicalQuantity: line.receiptLines.filter((receipt) => receipt.goodsReceipt.status === "PENDING").reduce((total, receipt) => total + receipt.physicallyReceivedQty, 0),
@@ -155,11 +157,18 @@ purchasesRouter.get("/receipts", requireAnyPermission("stock.request", "stock.ma
     orderBy: { submittedAt: "desc" },
     include: { correction:{select:{id:true}}, invoice: { include: { supplier: true } }, godown: true, submittedBy: { select: { id: true, name: true } }, decidedBy: { select: { id: true, name: true } }, lines: { include: { invoiceLine: { include: { variant: { include: { product: true } } } } } } },
   });
-  res.json(receipts);
+  res.json(receipts.map((receipt) => ({
+    ...receipt,
+    lines: receipt.lines.map((line) => ({
+      ...line, invoiceLine: { ...line.invoiceLine, ...(!line.invoiceLine.variantId && {
+        newModel: draftFor(receipt.invoice.extractionData, line.invoiceLineId),
+      }) },
+    })),
+  })));
 });
 
 purchasesRouter.post("/receipts/:id/decision", requirePermission("stock.manage"), validateBody(goodsReceiptDecisionSchema), async (req, res) => {
   const receiptId = Number(req.params.id);
   if (!Number.isSafeInteger(receiptId) || receiptId <= 0) return res.status(400).json({ error: "Invalid receipt id" });
-  res.json(await decideGoodsReceipt({ ...req.body, receiptId, userId: req.user!.id }));
+  res.json(await decideGoodsReceipt({ ...req.body, receiptId, userId: req.user!.id, canManageCatalogue: req.user!.permissions.includes("catalogue.manage") }));
 });

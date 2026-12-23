@@ -1,9 +1,11 @@
+import { useText } from "../language";
 import { useState } from "react";
 import { Moon, Sun } from "lucide-react";
 
 export default function ThemeToggle() {
+  const tr = useText();
   const [dark, setDark] = useState(() => document.documentElement.dataset.theme === "dark");
-  const label = dark ? "Light mode" : "Dark mode";
+  const label = dark ? tr("Light mode") : tr("Dark mode");
 
   function toggle() {
     const mode = dark ? "light" : "dark";

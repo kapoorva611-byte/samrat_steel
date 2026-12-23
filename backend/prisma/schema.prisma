@@ -55,6 +55,7 @@ model Product {
 
   @@index([brandId])
   @@index([categoryId])
+  @@index([isActive, name, id])
   @@map("products")
 }
 
@@ -185,6 +186,7 @@ model StockLevel {
   godown  Godown         @relation(fields: [godownId], references: [id])
 
   @@id([variantId, godownId])
+  @@index([godownId, variantId])
   @@map("stock_levels")
 }
 
@@ -752,6 +754,7 @@ model CatalogueImportImage {
   @@index([proposedProductId])
   @@index([proposedVariantId])
   @@index([importId, contentHash])
+  @@index([contentHash])
   @@index([duplicateOfImageId])
   @@map("catalogue_import_images")
 }

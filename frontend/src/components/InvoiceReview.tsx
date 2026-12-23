@@ -1,12 +1,18 @@
+import { useText } from "../language";
 import { useState } from "react";
 import { ExternalLink, Plus, Check } from "lucide-react";
+import { useBrands, useCategories } from "../hooks";
 import { useAuth } from "../auth";
 import { Card, Field, Badge, inputClass, primaryBtn, secondaryBtn } from "./ui";
 import Modal from "./Modal";
 import VariantPicker from "./VariantPicker";
 import GodownSelect from "./GodownSelect";
-import type { InvoiceImport, ImportLine, Supplier } from "../pages/PurchasesPage";
+import type { InvoiceImport, InvoiceModel, ImportLine, Supplier } from "../pages/PurchasesPage";
 
+const modelFields = {
+  name: "Model name", brand: "Brand", category: "Category (optional)", modelCode: "Model code (optional)",
+  colour: "Colour (optional)", size: "Size (optional)",
+};
 export default function InvoiceReview({
   batch,
   suppliers,
@@ -30,10 +36,15 @@ export default function InvoiceReview({
   reject: () => void;
   save: () => void;
 }) {
+  const tr = useText();
   const [picker, setPicker] = useState<ImportLine | null>(null);
   const [verified, setVerified] = useState(false);
   const [newSupplier, setNewSupplier] = useState(false);
   const { can } = useAuth();
+  const [sharedBrand, setBrand] = useState("");
+  const [sharedCategory, setCategory] = useState("");
+  const brands = useBrands();
+  const categories = useCategories();
   const seller = batch.extractedHeader?.extracted?.supplier;
   const sheet = /\.(csv|xlsx)$/i.test(batch.sourceName);
   const original =
@@ -43,9 +54,19 @@ export default function InvoiceReview({
     (batch.extractedHeader?.document ? "?attachment=1" : "");
   const [exceptions, setExceptions] = useState(false);
   const stock = batch.lines.filter((l) => !l.reviewedData?.skipped && l.lineType === "STOCK");
+  const unmatched = stock.filter((l) => !l.variantId && !l.reviewedData?.newModel);
+  function propose(line: ImportLine) {
+    const newModel = {
+      name: line.description || line.supplierProductCode || "", brand: sharedBrand.trim(),
+      category: sharedCategory.trim(), modelCode: "", colour: "", size: "",
+    };
+    rowChange(line.id, { reviewedData: { ...line.reviewedData, newModel }, matchClass: "UNMATCHED", variantId: null, variant: null });
+  }
   const missing = stock.filter(
     (l) =>
-      !l.variantId || l.matchClass !== "EXACT" || !Number.isInteger(l.quantity) || Number(l.quantity) < 1,
+      (l.reviewedData?.newModel
+        ? !l.reviewedData.newModel.name.trim() || !l.reviewedData.newModel.brand.trim()
+        : !l.variantId || l.matchClass !== "EXACT") || !Number.isInteger(l.quantity) || Number(l.quantity) < 1,
   );
   const suggestions = missing.filter((l) => l.variantId && l.matchClass === "POSSIBLE");
   const count = stock.reduce((n, l) => n + (l.quantity ?? 0), 0);
@@ -53,13 +74,13 @@ export default function InvoiceReview({
   const duplicate =
     new Set(stock.map((l) => l.variantId).filter(Boolean)).size !== stock.filter((l) => l.variantId).length;
   const issue = !batch.supplierId
-    ? "Choose the supplier."
+    ? tr("Choose the supplier.")
     : !batch.invoiceNumber?.trim()
-      ? "Enter the invoice number."
+      ? tr("Enter the invoice number.")
       : !batch.destinationGodownId
-        ? "Choose the destination."
+        ? tr("Choose the destination.")
         : !stock.length
-          ? "Add a product."
+          ? tr("Add a product.")
           : missing.length
             ? "Check the product and quantity on " + missing.length + " highlighted row(s)."
             : duplicate
@@ -78,11 +99,11 @@ export default function InvoiceReview({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="min-w-0 break-all font-semibold">{batch.sourceName}</h2>
         <button className={secondaryBtn} onClick={save}>
-          Save draft
+          {tr("Save draft")}
         </button>
         <a href={original} target="_blank" rel="noreferrer" className={secondaryBtn}>
           <ExternalLink size={18} />
-          Open original
+          {tr("Open original")}
         </a>
       </div>
       {!sheet && (
@@ -90,7 +111,7 @@ export default function InvoiceReview({
           <summary>See invoice and text</summary>
           <div className="mt-2 grid gap-3 xl:grid-cols-2">
             {batch.sourceType === "application/pdf" ? (
-              <iframe src={original} title="Supplier invoice" className="h-[32rem] w-full rounded-lg" />
+              <iframe src={original} title={tr("Supplier invoice")} className="h-[32rem] w-full rounded-lg" />
             ) : (
               <img src={original} alt="Supplier invoice" className="max-h-[32rem] w-full object-contain" />
             )}
@@ -111,7 +132,7 @@ export default function InvoiceReview({
         </p>
       )}
       <Card>
-        <h2 className="mb-4 text-lg font-semibold">1. Check the bill</h2>
+        <h2 className="mb-4 text-lg font-semibold">{tr("1. Check the bill")}</h2>
         {seller?.name && (
           <p className="mb-3 text-sm text-gray-600">
             On the bill · {seller.name} {seller.gstin}
@@ -125,7 +146,7 @@ export default function InvoiceReview({
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
           <Field label="Supplier">
             <select
-              aria-label="Supplier"
+              aria-label={tr("Supplier")}
               className={inputClass}
               value={batch.supplierId ?? ""}
               onChange={(e) => {
@@ -133,7 +154,7 @@ export default function InvoiceReview({
                 update({ supplierId: Number(e.target.value) || null });
               }}
             >
-              <option value="">Choose supplier</option>
+              <option value="">{tr("Choose supplier")}</option>
               {suppliers.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name}
@@ -207,11 +228,27 @@ export default function InvoiceReview({
       </Card>
       <Card>
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-lg font-semibold">2. Check the items</h2>
+          <h2 className="text-lg font-semibold">{tr("2. Check the items")}</h2>
           <Badge tone="green">
             {stock.length} products · {count} units
           </Badge>
         </div>
+        {can("catalogue.manage") && <>
+          <datalist id="bill-brands">{brands.data?.map((b) => <option key={b.id} value={b.name} />)}</datalist>
+          <datalist id="bill-categories">{categories.data?.map((c) => <option key={c.id} value={c.name} />)}</datalist>
+          {unmatched.length > 0 && <div className="mb-4 rounded-lg bg-green-50 p-3">
+            <p className="font-semibold">Missing from the catalogue?</p>
+            <p className="mb-2 text-sm">Use the names on this bill. Check the brand and each model. New models are saved when the count is approved.</p>
+            <div className="flex flex-wrap items-end gap-2">
+              <Field label="Brand for new models"><input list="bill-brands" className={inputClass} maxLength={100} value={sharedBrand} onChange={(e) => setBrand(e.target.value)} /></Field>
+              <Field label="Category (optional)"><input list="bill-categories" className={inputClass} maxLength={100} value={sharedCategory} onChange={(e) => setCategory(e.target.value)} /></Field>
+              <button className={secondaryBtn} disabled={!sharedBrand.trim()} onClick={() => {
+                for (const line of unmatched) propose(line);
+                setExceptions(false);
+              }}>{tr("Use all unmatched items")} ({unmatched.length})</button>
+            </div>
+          </div>}
+        </>}
         {printed != null && printed !== count && (
           <p className="mb-3 rounded-lg bg-amber-50 p-3 font-medium text-amber-900">
             The bill shows {printed} units. The rows add up to {count}. Check for missing or extra items.
@@ -245,7 +282,7 @@ export default function InvoiceReview({
                 }
               }}
             >
-              Confirm {suggestions.length} suggested matches
+              Verify all suggested matches ({suggestions.length})
             </button>
           )}
         </div>
@@ -257,6 +294,7 @@ export default function InvoiceReview({
             const charge = line.lineType === "CHARGE";
             const skip = line.reviewedData?.skipped;
             const item = line.variant;
+            const model = line.reviewedData?.newModel;
             const changeRow = (patch: Partial<ImportLine>) => rowChange(line.id, patch);
             return (
               <div key={line.id} className={"p-3 " + (missing.includes(line) ? "bg-amber-50" : "")}>
@@ -274,7 +312,7 @@ export default function InvoiceReview({
                       <div className="mt-1 flex flex-wrap items-center gap-3">
                         {line.matchClass === "POSSIBLE" && (
                           <button className={primaryBtn} onClick={() => changeRow({ matchClass: "EXACT" })}>
-                            Confirm match
+                            {tr("Confirm match")}
                           </button>
                         )}
                         <button
@@ -283,8 +321,13 @@ export default function InvoiceReview({
                           }
                           onClick={() => setPicker(line)}
                         >
-                          {line.variantId ? "Change product" : "Choose product"}
+                          {line.variantId || model ? tr("Choose another product") : tr("Choose product")}
                         </button>
+                        {can("catalogue.manage") && (!model ? (
+                          <button className={secondaryBtn} onClick={() => { propose(line); setExceptions(false); }}>{tr("Use as new model")}</button>
+                        ) : (
+                          <button className="text-sm underline" onClick={() => changeRow({ reviewedData: { newModel: null } })}>Undo new model</button>
+                        ))}
                       </div>
                     )}
                   </div>
@@ -315,14 +358,28 @@ export default function InvoiceReview({
                   )}
                   <button
                     className="justify-self-start text-sm font-medium text-gray-600 underline"
-                    onClick={() => changeRow({ reviewedData: { skipped: !skip } })}
+                    onClick={() => changeRow({ reviewedData: { ...line.reviewedData, skipped: !skip } })}
                   >
                     {skip ? "Restore item" : "Skip row"}
                   </button>
                 </div>
+                {model && !skip && !charge && (
+                  <div className="my-2 rounded-lg border border-green-200 p-3">
+                    <p className="mb-2 text-sm font-medium">New model · checked for duplicates at count approval</p>
+                    <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                      {(Object.keys(modelFields) as (keyof InvoiceModel)[]).map((key) => (
+                        <Field key={key} label={modelFields[key]}>
+                          <input className={inputClass} maxLength={key === "name" ? 120 : key === "brand" || key === "category" ? 100 : 60}
+                            list={key === "brand" ? "bill-brands" : key === "category" ? "bill-categories" : undefined}
+                            value={model[key]} onChange={(e) => changeRow({ reviewedData: { newModel: { ...model, [key]: e.target.value } } })} />
+                        </Field>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 {!skip && (
                   <details className="mt-2 text-sm">
-                    <summary>More details</summary>
+                    <summary>{tr("More details")}</summary>
                     <p className="mt-2 break-words text-gray-500">{line.rawText}</p>
                     <div className="my-3 grid gap-2 sm:grid-cols-3">
                       {(
@@ -366,6 +423,7 @@ export default function InvoiceReview({
                           changeRow({
                             lineType: e.target.checked ? "CHARGE" : "STOCK",
                             matchClass: e.target.checked ? "NON_STOCK_CHARGE" : "UNMATCHED",
+                            reviewedData: { newModel: null },
                             variantId: null,
                             variant: null,
                           })
@@ -388,11 +446,11 @@ export default function InvoiceReview({
           }}
         >
           <Plus size={17} />
-          Add item
+          {tr("Add item")}
         </button>
       </Card>
       <Card>
-        <h2 className="mb-3 text-lg font-semibold">3. Send for counting</h2>
+        <h2 className="mb-3 text-lg font-semibold">{tr("3. Send for counting")}</h2>
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           {(["invoiceTotal", "subtotal", "taxTotal", "discountTotal"] as const).map((key, i) => (
             <Field key={key} label={["Invoice total (₹)", "Taxable value (₹)", "Tax (₹)", "Discount (₹)"][i]}>
@@ -421,12 +479,12 @@ export default function InvoiceReview({
           </label>
         )}
         <p className="my-3 text-sm text-gray-600">
-          Stock stays the same until you approve the physical count.
+          {tr("Stock stays the same until you approve the physical count.")}
         </p>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <button className={primaryBtn} disabled={!verified || !!issue} onClick={approve}>
             <Check size={18} />
-            {busy ? "Saving…" : "Approve for receiving"}
+            {busy ? tr("Saving…") : tr("Approve for receiving")}
           </button>
           <button
             className="text-sm text-red-700 underline"
@@ -447,6 +505,7 @@ export default function InvoiceReview({
               if (id && option) {
                 rowChange(picker.id, {
                   variantId: id,
+                  reviewedData: { newModel: null },
                   matchClass: "EXACT",
                   variant: { product: { name: option.product }, sku: option.sku },
                 });
@@ -457,12 +516,14 @@ export default function InvoiceReview({
         )}
         <div className="mt-4 flex items-center justify-between">
           {can("catalogue.manage") && (
-            <a className="text-green-700 underline" href="/products/new" target="_blank" rel="noreferrer">
-              Add missing product
-            </a>
+            <button className="text-green-700 underline" onClick={() => {
+              if (picker) propose(picker);
+              setPicker(null);
+              setExceptions(false);
+            }}>{tr("Use as new model")}</button>
           )}
           <button className={secondaryBtn} onClick={() => setPicker(null)}>
-            Close
+            {tr("Close")}
           </button>
         </div>
       </Modal>

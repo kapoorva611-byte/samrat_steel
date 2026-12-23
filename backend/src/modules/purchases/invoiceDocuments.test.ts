@@ -2,7 +2,7 @@ import { createCanvas } from "@napi-rs/canvas";
 import { afterAll, beforeEach, expect, it } from "vitest";
 import { prisma } from "../../db.js";
 import { resetDb } from "../../tests/helpers.js";
-import { invoiceMatcher } from "./invoiceMatching.js";
+import { invoiceIndex, invoiceMatcher } from "./invoiceMatching.js";
 import { loginWith } from "../../tests/login.js";
 
 const rows = [
@@ -127,6 +127,11 @@ it("keeps uncertain variants unassigned and uses confirmed supplier descriptions
     product: { name: "Sapphire Shark", brand: { name: "West" }, modelCode: "SHP" },
   }));
   const row = { description: "SAPPHIRE SHARK CHAIR", supplierProductCode: null };
+  const streamed = invoiceIndex([], [row]);
+  streamed.add(variants[0]!);
+  expect(streamed.match(row, false).variantId).toBe(1);
+  streamed.add(variants[1]!);
+  expect(streamed.match(row, false).variantId).toBeNull();
   const match = invoiceMatcher(variants, []);
   expect(match(row, false).variantId).toBeNull();
   expect(match({ ...row, description: "Sapphire Shark Blue" }, false).variantId).toBe(1);
@@ -170,3 +175,103 @@ it("rejects repeated bill numbers in an April–March year but supports reuse in
   await approve("2027-03-31").expect(409);
   await approve("2027-04-01").expect(201);
 });
+
+it("creates invoice-only models at receipt approval, reuses existing variants and rolls conflicts back", async () => {
+  const admin = await loginWith(["purchases.manage", "stock.manage", "catalogue.manage", "catalogue.view", "stock.view"]);
+  const manager = await loginWith(["stock.request"], "counter@example.test");
+  const reviewer = await loginWith(["stock.manage", "purchases.manage"], "limited@example.test");
+  const supplier = await prisma.supplier.create({ data: { name: "Example Furniture Pvt Ltd", gstin: "10ABCDE1234F1Z5" } });
+  const shop = await prisma.godown.create({ data: { name: "Shop" } });
+  const counter = await prisma.user.findUniqueOrThrow({ where: { email: "counter@example.test" } });
+  await prisma.godownAssignment.create({ data: { userId: counter.id, godownId: shop.id } });
+  const base = "/api/purchases";
+  const upload = (await admin.post(base + "/imports").attach("file", pdf(), "invoice.pdf").expect(201)).body;
+  const url = base + "/imports/" + upload.id;
+  await admin.patch(url).send({ supplierId: supplier.id, invoiceNumber: "02775", destinationGodownId: shop.id }).expect(200);
+  const [a, b] = upload.lines;
+  const proposal = (row: typeof a, name: string) => ({
+    ...row, variantId: null, matchClass: "UNMATCHED", newModel: { name, brand: "Example", category: "Furniture" },
+  });
+  const path = (row: typeof a) => url + "/lines/" + row.id;
+  await reviewer.patch(path(a)).send(proposal(a, a.description)).expect(403);
+  await admin.patch(path(a)).send(proposal(a, a.description)).expect(200);
+  await admin.patch(path(b)).send(proposal(b, a.description.toLowerCase())).expect(200);
+  await admin.post(url + "/approve").expect(409);
+  await admin.patch(path(b)).send(proposal(b, b.description)).expect(200);
+  const invoice = (await admin.post(url + "/approve").expect(201)).body;
+  expect(await prisma.product.count()).toBe(0);
+  const list = (await manager.get(base + "/invoices").expect(200)).body;
+  expect(list[0].lines[0].newModel.brand).toBe("Example");
+  const one = invoice.lines.find((l: {description: string}) => l.description === a.description);
+  const two = invoice.lines.find((l: {description: string}) => l.description === b.description);
+  const receipt = (await manager.post(base + "/invoices/" + invoice.id + "/receipts").send({
+    godownId: shop.id,
+    lines: [
+      { invoiceLineId: one.id, physicallyReceivedQty: 6, damagedQty: 1, rejectedQty: 1 },
+      { invoiceLineId: two.id, physicallyReceivedQty: 4, damagedQty: 0, rejectedQty: 0 },
+    ],
+  }).expect(201)).body;
+  expect(await prisma.product.count()).toBe(0);
+  expect(await prisma.stockLevel.count()).toBe(0);
+  const decision = base + "/receipts/" + receipt.id + "/decision";
+  await reviewer.post(decision).send({ decision: "APPROVE" }).expect(403);
+  const existing = await prisma.product.create({ data: {
+    name: b.description.toLowerCase(), brand: {create:{name:"EXAMPLE"}}, category: {create:{name:"Furniture"}},
+    variants: {create:[{sku:"GT-1", colour:"Black"},{sku:"GT-2", colour:"Blue"}]},
+  }, include: { variants:true } });
+  await admin.post(decision).send({ decision: "APPROVE" }).expect(409);
+  expect(await prisma.stockMovement.count()).toBe(0);
+  expect(await prisma.product.count()).toBe(1);
+  const approve = () => admin.post(decision).send({ decision: "APPROVE", links: [
+    { invoiceLineId: two.id, variantId: existing.variants[0]!.id },
+  ] });
+  const results = await Promise.all([approve(), approve()]);
+  expect(results.map((r) => r.status).sort()).toEqual([200,409]);
+  expect(await prisma.product.count()).toBe(2);
+  expect(await prisma.productVariant.count()).toBe(3);
+  expect(await prisma.supplierProductMapping.count()).toBe(2);
+  const product = await prisma.product.findFirstOrThrow({where:{name:a.description},include:{variants:true}});
+  expect(product.isPublished).toBe(false);
+  expect(await prisma.stockLevel.findFirst({where:{variantId:product.variants[0]!.id}})).toMatchObject({quantity:4, godownId:shop.id});
+  const more = (await manager.post(base + "/invoices/" + invoice.id + "/receipts").send({
+    godownId: shop.id, lines: [{invoiceLineId:one.id, physicallyReceivedQty:1,damagedQty:0,rejectedQty:0}],
+  }).expect(201)).body;
+  await admin.post(base + "/receipts/" + more.id + "/decision").send({decision:"APPROVE"}).expect(200);
+  expect(await prisma.product.count()).toBe(2);
+  expect(await prisma.stockMovement.count()).toBe(3);
+  expect(await prisma.stockLevel.findFirst({where:{variantId:product.variants[0]!.id}})).toMatchObject({quantity:5});
+}, 60000);
+
+it("rechecks two invoice imports for the same unstocked model under concurrent count approval", async () => {
+  const admin = await loginWith(["purchases.manage", "stock.manage", "catalogue.manage"]);
+  const manager = await loginWith(["stock.request"], "counter@example.test");
+  const supplier = await prisma.supplier.create({ data: { name: "Example" } });
+  const shop = await prisma.godown.create({ data: { name: "Shop" } });
+  const user = await prisma.user.findUniqueOrThrow({ where: { email: "counter@example.test" } });
+  await prisma.godownAssignment.create({ data: { godownId: shop.id, userId: user.id } });
+  const ids = [];
+  for (const qty of [2, 3]) {
+    const sheet = Buffer.from("SKU,Quantity,Unit Cost\nSUP-100," + qty + ",120");
+    const batch = (await admin.post("/api/purchases/imports").attach("file", sheet, "bill.csv").expect(201)).body;
+    const url = "/api/purchases/imports/" + batch.id;
+    await admin.patch(url).send({ supplierId: supplier.id, invoiceNumber: "B-" + qty, destinationGodownId: shop.id }).expect(200);
+    const line = batch.lines[0];
+    await admin.patch(url + "/lines/" + line.id).send({
+      ...line, newModel: { name: qty === 2 ? "Oak Chair" : "OAK CHAIR", brand: "Oak", modelCode: "O-100" },
+    }).expect(200);
+    const invoice = (await admin.post(url + "/approve").expect(201)).body;
+    const receipt = (await manager.post("/api/purchases/invoices/" + invoice.id + "/receipts").send({
+      godownId: shop.id,
+      lines: [{ invoiceLineId: invoice.lines[0].id, physicallyReceivedQty: qty, damagedQty: 0, rejectedQty: 0 }],
+    }).expect(201)).body;
+    ids.push(receipt.id);
+  }
+  expect(await prisma.product.count()).toBe(0);
+  await Promise.all(ids.map((id) => admin.post("/api/purchases/receipts/" + id + "/decision")
+    .send({decision:"APPROVE"}).expect(200)));
+  expect(await prisma.product.count()).toBe(1);
+  expect(await prisma.productVariant.count()).toBe(1);
+  expect(await prisma.supplierProductMapping.count()).toBe(1);
+  expect(await prisma.stockLevel.findMany()).toMatchObject([{quantity:5}]);
+  expect(await prisma.stockMovement.count()).toBe(2);
+}, 60000);

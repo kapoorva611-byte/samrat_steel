@@ -8,7 +8,9 @@ import { AppError } from "../../errors.js";
 import { requirePermission } from "../../middleware/auth.js";
 import { validateBody } from "../../middleware/validate.js";
 import { randomUUID as uuid } from "node:crypto";
-import { processImage } from "./image.processing.js";
+import { stagePhotos } from "./catalogueMedia.js";
+import { processImage, uploadLimit } from "./image.processing.js";
+import { lockProductImages } from "./images.routes.js";
 import { readObject, removeImage, removeObject, saveImage, saveObject } from "../../storage/imageStorage.js";
 import { parseCatalogueFileDetailed } from "./catalogueImport.parser.js";
 
@@ -104,40 +106,15 @@ catalogueImportsRouter.post(
     try {
       await saveObject(key, file.buffer, file.mimetype || "application/octet-stream");
       saved.push(key);
-      for (const extracted of parsed.images) {
-        const imageKey = `${randomUUID()}.${
-          extracted.sourceName
-            .split(".")
-            .at(-1)
-            ?.toLowerCase()
-            .replace(/[^a-z0-9]/g, "") || "bin"
-        }`;
-        const thumbKey = `${randomUUID()}.webp`;
-        const processed = await processImage(extracted.buffer, extracted.sourceName);
-        const contentHash = createHash("sha256").update(extracted.buffer).digest("hex");
-        const duplicate = await prisma.catalogueImportImage.findFirst({
-          where: { contentHash },
-          select: { id: true },
-        });
-        await saveObject(imageKey, extracted.buffer, extracted.mimeType);
-        saved.push(imageKey);
-        await saveObject(thumbKey, processed.thumb, "image/webp");
-        saved.push(thumbKey);
+      const assets = await stagePhotos(parsed.images, saved);
+      parsed.images.forEach((extracted, i) => {
         images.push({
-          sourceFileKey: imageKey,
-          thumbnailFileKey: thumbKey,
-          sourceName: extracted.sourceName,
-          sourceDocumentKey: key,
-          mimeType: extracted.mimeType,
-          sourcePage: extracted.page ?? null,
-          sourceSheet: extracted.sheet ?? null,
-          extractionMetadata: { ...extracted.metadata, ...(extracted.cell ? { cell: extracted.cell } : {}) },
-          contentHash,
-          duplicateOfImageId: duplicate?.id ?? null,
-          confidence: "LOW",
-          matchEvidence: ["Confirm the spreadsheet row after importing the products."],
+          ...assets[i]!, sourceName: extracted.sourceName, sourceDocumentKey: key,
+          sourcePage: extracted.page ?? null, sourceSheet: extracted.sheet ?? null,
+          extractionMetadata: { ...extracted.metadata, optimized: true, ...(extracted.cell ? { cell: extracted.cell } : {}) },
+          confidence: "LOW", matchEvidence: ["Confirm the spreadsheet row after importing the products."],
         });
-      }
+      });
       // A failed image must not leave a half-created batch that blocks a corrected upload.
       const batch = await prisma.catalogueImport.create({
         data: {
@@ -179,6 +156,43 @@ catalogueImportsRouter.get("/", requirePermission("catalogue.manage"), async (_r
     }),
   );
 });
+// Private suggestions stay separate from the approved images returned to staff.
+catalogueImportsRouter.get("/pending-photos", requirePermission("catalogue.manage"), async (_req, res) => {
+  const images = await prisma.catalogueImportImage.findMany({
+    where: {
+      reviewStatus: "PENDING",
+      rightsStatus: { not: "REJECTED" },
+      proposedProductId: { not: null },
+      confidence: { in: ["HIGH", "MEDIUM"] },
+      duplicateOfImageId: null,
+      importBatch: { status: { in: ["COMPLETED", "PARTIALLY_IMPORTED"] } },
+    },
+    select: {
+      id: true, importId: true, contentHash: true, sourcePage: true, sourceSheet: true,
+      extractionMetadata: true,
+      proposedProduct: { select: { id: true, name: true, modelCode: true, brand: { select: { name: true } } } },
+      proposedVariant: { select: { id: true, productId: true, sku: true, colourCode: true } },
+    },
+    orderBy: [{ importId: "desc" }, { id: "asc" }],
+  });
+  const photos = images.flatMap((image) => {
+    const { proposedProduct: product, proposedVariant: variant } = image;
+    const meta = image.extractionMetadata as { kind?: string; code?: string; anchor?: { row?: number } };
+    // PDF crops have an explicit kind. Workbook photos have a matching row anchor.
+    if (!product || (variant && variant.productId !== product.id)) return [];
+    const sample = meta?.kind === "sample" && !!variant?.colourCode && normal(variant.colourCode) === normal(meta.code);
+    if (!sample && meta?.kind !== "photo" && !(meta?.kind == null && meta?.anchor?.row)) return [];
+    return [{
+      id: image.id, importId: image.importId, revision: image.contentHash,
+      ...(sample && { sampleCode: variant.colourCode }),
+      productId: product.id, variantId: variant?.id ?? null,
+      name: product.name, brand: product.brand.name, modelCode: product.modelCode, sku: variant?.sku ?? null,
+      page: image.sourcePage, sheet: image.sourceSheet, row: meta.anchor?.row ?? null,
+    }];
+  });
+  res.set("Cache-Control", "private, no-store").json(photos);
+});
+
 catalogueImportsRouter.get("/:id", requirePermission("catalogue.manage"), async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) throw new AppError("Invalid import id");
@@ -238,14 +252,19 @@ catalogueImportsRouter.get(
       imageId = Number(req.params.imageId);
     const image = await prisma.catalogueImportImage.findFirst({
       where: { id: imageId, importId },
-      select: { thumbnailFileKey: true },
+      select: { thumbnailFileKey: true, replacementFileKey: true, sourceFileKey: true, sourceName: true, contentHash: true, extractionMetadata: true },
     });
     if (!image) throw new AppError("Import image not found", 404);
-    const body = await readObject(image.thumbnailFileKey);
-    res
+    if (req.query.revision && req.query.revision !== image.contentHash)
+      throw new AppError("This photo changed. Refresh the preview.", 409);
+    const large = req.query.size === "medium";
+    const raw = await readObject(large ? image.replacementFileKey ?? image.sourceFileKey : image.thumbnailFileKey);
+    const body = large && !(image.extractionMetadata as { optimized?: boolean })?.optimized
+      ? (await processImage(raw, image.sourceName, true)).medium : raw;
+    res.vary("Cookie")
       .set({
         "Content-Type": "image/webp",
-        "Cache-Control": "private, no-store",
+        "Cache-Control": req.query.revision ? "private, max-age=300" : "private, no-store",
         "X-Content-Type-Options": "nosniff",
       })
       .send(body);
@@ -254,7 +273,7 @@ catalogueImportsRouter.get(
 catalogueImportsRouter.post(
   "/:id/images/:imageId/replacement",
   requirePermission("catalogue.manage"),
-  upload.single("file"),
+  multer({ storage: multer.memoryStorage(), limits: { fileSize: uploadLimit, files: 1 } }).single("file"),
   async (req, res) => {
     const importId = Number(req.params.id),
       imageId = Number(req.params.imageId);
@@ -271,23 +290,30 @@ catalogueImportsRouter.post(
       where: { contentHash: replacementHash, id: { not: current.id } },
       select: { id: true },
     });
-    await saveObject(sourceKey, req.file.buffer, req.file.mimetype || "application/octet-stream");
-    await saveObject(thumbnailKey, processed.thumb, "image/webp");
-    const updated = await prisma.catalogueImportImage.update({
-      where: { id: current.id, reviewStatus: "PENDING", contentHash: current.contentHash },
-      data: {
-        replacementFileKey: sourceKey,
-        thumbnailFileKey: thumbnailKey,
-        contentHash: replacementHash,
-        duplicateOfImageId: duplicate?.id ?? null,
-        extractionMetadata: {
-          ...(current.extractionMetadata as Record<string, unknown>),
-          originalContentHash: current.contentHash,
-          replacedBy: req.user!.id,
-          replacementName: req.file.originalname,
+    let updated;
+    try {
+      await saveObject(sourceKey, processed.medium, "image/webp");
+      await saveObject(thumbnailKey, processed.thumb, "image/webp");
+      updated = await prisma.catalogueImportImage.update({
+        where: { id: current.id, reviewStatus: "PENDING", thumbnailFileKey: current.thumbnailFileKey, contentHash: current.contentHash },
+        data: {
+          replacementFileKey: sourceKey,
+          thumbnailFileKey: thumbnailKey,
+          contentHash: replacementHash,
+          duplicateOfImageId: duplicate?.id ?? null,
+          extractionMetadata: {
+            ...(current.extractionMetadata as Record<string, unknown>),
+            optimized: true,
+            originalContentHash: (current.extractionMetadata as { originalContentHash?: string })?.originalContentHash ?? current.contentHash,
+            replacedBy: req.user!.id,
+            replacementName: req.file.originalname,
+          },
         },
-      },
-    });
+      });
+    } catch (err) {
+      await Promise.allSettled([sourceKey, thumbnailKey].map(removeObject));
+      throw err;
+    }
     await Promise.all([
       removeObject(current.thumbnailFileKey),
       ...(current.replacementFileKey ? [removeObject(current.replacementFileKey)] : []),
@@ -357,7 +383,7 @@ catalogueImportsRouter.post("/:id/finalize", requirePermission("catalogue.manage
       if (!rows.length) return { imported: 0, status: batch.status };
       // Recheck model identities under a write lock, including concurrent manual changes.
       await tx.$executeRaw`LOCK TABLE brands, categories, products, product_variants IN SHARE ROW EXCLUSIVE MODE`;
-      const match = await catalogueIndex(tx);
+      const match = await catalogueIndex(tx, rows.map(row => ((pdf && row.reviewedData) || row.extractedData) as unknown as Proposal));
       const plans = rows.map((row) => {
         const data = ((pdf && row.reviewedData) || row.extractedData) as unknown as Proposal;
         if (!data.brand || !data.category || !Array.isArray(data.specifications))
@@ -461,6 +487,7 @@ catalogueImportsRouter.post("/:id/finalize", requirePermission("catalogue.manage
         const byRow = new Map(plans.map((p, i) => [p.row.rowKey, links[i]!.product]));
         const options = await tx.productVariant.findMany({
           where: { productId: { in: links.map((l) => l.product) } },
+          select: { id: true, productId: true, colourCode: true },
         });
         const mappings = photos.flatMap((photo) => {
           const meta = photo.extractionMetadata as { rowKey: string; kind: string; code?: string };
@@ -512,6 +539,7 @@ catalogueImportsRouter.post("/:id/finalize", requirePermission("catalogue.manage
 });
 
 const imageReviewSchema = z.object({
+  revision: z.string().max(64).optional(),
   decision: z.enum(["APPROVE", "REJECT"]).optional(),
   productId: z.number().int().positive().nullable().optional(),
   variantId: z.number().int().positive().nullable().optional(),
@@ -534,6 +562,10 @@ catalogueImportsRouter.patch(
     const targetProductId = productId === undefined ? image.proposedProductId : productId;
     const targetVariantId = variantId === undefined ? image.proposedVariantId : variantId;
     if (decision === "APPROVE") {
+      if (req.body.revision !== undefined && (
+        req.body.revision !== image.contentHash || targetProductId !== image.proposedProductId ||
+        targetVariantId !== image.proposedVariantId || image.rightsStatus === "REJECTED"
+      )) throw new AppError("This photo changed. Review it again.", 409);
       const meta = image.extractionMetadata as { kind?: string };
       if (meta.kind === "library") throw new AppError("Use the manufacturer colour library");
       if (meta.kind === "sample" && role !== "COLOUR_SAMPLE")
@@ -559,16 +591,21 @@ catalogueImportsRouter.patch(
         throw new AppError("A colour sample must be assigned to a variant");
       if (role === "PRIMARY" && targetVariantId)
         throw new AppError("The primary image must be a product-level image");
-      const original = await readObject(image.replacementFileKey ?? image.sourceFileKey);
-      const key = uuid();
-      const processed = await processImage(original, image.sourceName);
-      await saveImage(key, processed);
+      const optimized = (image.extractionMetadata as { optimized?: boolean })?.optimized;
+      const key = optimized ? "import-" + image.id : uuid();
       try {
+        if (!optimized) {
+          const original = await readObject(image.replacementFileKey ?? image.sourceFileKey);
+          await saveImage(key, await processImage(original, image.sourceName, true));
+        }
         const saved = await prisma.$transaction(async (tx) => {
           await tx.$queryRaw`SELECT id FROM catalogue_import_images WHERE id = ${imageId} FOR UPDATE`;
+          await lockProductImages(tx, targetProductId);
           await tx.$queryRaw`SELECT id FROM products WHERE id=${targetProductId} FOR UPDATE`;
           const current = await tx.catalogueImportImage.findFirst({ where: { id: imageId, importId } });
-          if (!current || current.reviewStatus !== "PENDING" || current.contentHash !== image.contentHash)
+          if (!current || current.reviewStatus !== "PENDING" || current.contentHash !== image.contentHash || current.thumbnailFileKey !== image.thumbnailFileKey ||
+              current.proposedProductId !== image.proposedProductId || current.proposedVariantId !== image.proposedVariantId ||
+              current.rightsStatus !== image.rightsStatus)
             throw new AppError("Image review changed while approving", 409);
           if (
             await tx.productImage.findFirst({
@@ -580,18 +617,28 @@ catalogueImportsRouter.patch(
             })
           )
             throw new AppError("This photo is already saved for that model or variant", 409);
+          if (role === "COLOUR_SAMPLE" && await tx.productImage.findFirst({
+            where: { variantId: targetVariantId, kind: "COLOUR_SAMPLE", approvalStatus: "APPROVED" },
+          })) throw new AppError("This variant already has a colour sample. Review it in Products.", 409);
           if (role === "PRIMARY")
             await tx.productImage.updateMany({
               where: { productId: targetProductId!, isPrimary: true },
               data: { isPrimary: false },
             });
+          const last = await tx.productImage.aggregate({ where: { productId: targetProductId }, _max: { position: true } });
+          const main = role === "PRIMARY" || (!targetVariantId && (!role || role === "SECONDARY") &&
+            !(await tx.productImage.findFirst({
+              where: { productId: targetProductId, variantId: null, kind: "PHOTO", isPrimary: true, approvalStatus: "APPROVED" },
+              select: { id: true },
+            })));
           const link = await tx.productImage.create({
             data: {
               productId: targetProductId!,
               variantId: targetVariantId ?? null,
               kind: role === "COLOUR_SAMPLE" ? "COLOUR_SAMPLE" : "PHOTO",
-              role: role ?? "SECONDARY",
-              isPrimary: role === "PRIMARY",
+              role: main ? "PRIMARY" : role ?? "SECONDARY",
+              isPrimary: main,
+              position: (last._max.position ?? -1) + 1,
               fileKey: key,
               sourceNote: `Manufacturer catalogue import ${importId}: ${image.sourceName}`,
               rightsStatus: "VERIFIED",
@@ -615,7 +662,7 @@ catalogueImportsRouter.patch(
           });
           return link;
         });
-        res.status(201).json(saved);
+        res.status(201).json({ id: saved.id, productId: saved.productId, variantId: saved.variantId, isPrimary: saved.isPrimary, kind: saved.kind });
       } catch (error) {
         await removeImage(key);
         throw error;

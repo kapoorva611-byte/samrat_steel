@@ -1,3 +1,4 @@
+import { useText } from "../language";
 import { useState, type KeyboardEvent } from "react";
 import type { BrandColour } from "../types";
 import DimensionsInput, { dimensionsToPayload, emptyDimensions, type DimensionsForm } from "./DimensionsInput";
@@ -128,6 +129,7 @@ export default function VariantQuickEntry({
   canSeeCost: boolean;
   palette: BrandColour[];
 }) {
+  const tr = useText();
   const [mode, setMode] = useState<"codes" | "names">("codes");
   const [colourText, setColourText] = useState("");
   const [sizeText, setSizeText] = useState("");
@@ -177,7 +179,7 @@ export default function VariantQuickEntry({
                 onClick={() => setMode(m)}
                 className={`px-3 py-1 ${mode === m ? "bg-green-700 text-white" : "bg-white text-gray-700"}`}
               >
-                {m === "codes" ? "Colour codes" : "Colour names"}
+                {m === "codes" ? tr("Colour codes") : tr("Colour names")}
               </button>
             ))}
           </div>
@@ -193,7 +195,7 @@ export default function VariantQuickEntry({
             onChange={(e) => setColourText(e.target.value)}
             onKeyDown={onEnter}
             placeholder={mode === "codes" ? "Codes: 8, 23, 35, 89" : "Names: Red, Blue, Green"}
-            aria-label={mode === "codes" ? "Colour codes" : "Colour names"}
+            aria-label={mode === "codes" ? tr("Colour codes") : tr("Colour names")}
             className={inputClass}
           />
           <input
@@ -201,12 +203,12 @@ export default function VariantQuickEntry({
             onChange={(e) => setSizeText(e.target.value)}
             onKeyDown={onEnter}
             placeholder="Sizes or configurations (optional)"
-            aria-label="Sizes or configurations"
+            aria-label={tr("Sizes or configurations")}
             className={inputClass}
           />
           <div className="flex items-end">
             <button type="button" onClick={addRows} className={secondaryBtn}>
-              Add
+              {tr("Add")}
             </button>
           </div>
         </div>
@@ -398,7 +400,7 @@ export default function VariantQuickEntry({
 
           <div className="flex gap-4">
             <button type="button" onClick={() => setSelected(null)} className={secondaryBtn}>
-              Done
+              {tr("Done")}
             </button>
             <button type="button" onClick={() => remove(selected)} className="text-sm text-red-600 hover:underline">
               Remove this variant

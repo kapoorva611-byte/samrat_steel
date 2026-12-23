@@ -1,10 +1,12 @@
+import { useText } from "../language";
 import { useState, useRef, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { useAuth } from "../auth";
 import { api } from "../api";
 import { useBrandColours } from "../hooks";
-import { imageUrl, pickImageId, sampleImageId } from "../images";
+import { productPhotos, sampleImageId, type PendingPhoto } from "../images";
+import { ProductPhoto } from "./ProductPhoto";
 import type { Product, Variant, BrandColour } from "../types";
 import { secondaryBtn, ErrorText } from "./ui";
 import Swatch from "./Swatch";
@@ -16,14 +18,15 @@ const supply = {
   UNCONFIRMED: "Order availability unconfirmed",
 };
 function Stock({ variant: v }: { variant: Variant }) {
+  const tr = useText();
   return (
     <div className="text-sm leading-6">
       {v.total !== undefined && (
         <p className={v.total ? "text-green-800 font-semibold" : "text-stone-600"}>
-          {v.total ? v.total + " in stock" : v.counted ? "Out of stock" : "0 recorded · Not counted"}
+          {v.total ? v.total + tr(" in stock") : v.counted ? tr("Out of stock") : tr("0 recorded · Not counted")}
         </p>
       )}
-      <p>{supply[v.manufacturerAvailability ?? "UNCONFIRMED"]}</p>
+      <p>{tr(supply[v.manufacturerAvailability ?? "UNCONFIRMED"])}</p>
     </div>
   );
 }
@@ -38,36 +41,20 @@ function Sample({
 }) {
   const image = sampleImageId(p.images, v.id);
   const known = palette?.find((c) => c.code === v.colourCode && (!v.colour || c.name === v.colour));
-  if (!image && v.librarySampleId)
-    return (
-      <img
-        className="size-9 rounded-lg"
-        loading="lazy"
-        alt=""
-        src={`/api/brands/${p.brand.id}/colours/${v.librarySampleId}/sample`}
-      />
-    );
-  if (!image && known?.swatchImageId)
-    return (
-      <img
-        className="size-9 rounded-lg"
-        alt={known.name || known.code}
-        src={`/api/brands/${p.brand.id}/colours/${known.id}/sample`}
-      />
-    );
+  const sampleId = v.librarySampleId ?? (known?.swatchImageId ? known.id : undefined);
   return (
-    <Swatch code={v.colourCode} name={v.colour} sampleImageId={image} hex={v.swatchHex ?? known?.swatchHex} />
+    <Swatch code={v.colourCode} name={v.colour ?? v.libraryName ?? known?.name} sampleImageId={image}
+      library={sampleId ? { brandId: p.brand.id, id: sampleId } : undefined} hex={v.swatchHex ?? known?.swatchHex} />
   );
 }
 type Location = { godown: string; quantity: number; counted: boolean };
-function ProductView({ product: p, first, close }: { product: Product; first: Variant; close: () => void }) {
+function ProductView({ product: p, first, close, pending }: { pending?: PendingPhoto[]; product: Product; first: Variant; close: () => void }) {
+  const tr = useText();
   const { can } = useAuth();
   const [variant, setVariant] = useState(first);
-  const [photo, setPhoto] = useState<number | null>(null);
-  const photos = p.images.filter(
-    (im) => im.kind === "PHOTO" && (!im.variantId || im.variantId === variant.id),
-  );
-  const selected = photo ?? pickImageId(photos, variant.id);
+  const [photo, setPhoto] = useState<string | null>(null);
+  const photos = productPhotos(p.images, pending, variant.id);
+  const selected = photos.find((im) => im.thumb === photo) ?? photos[0];
   const pallet = useBrandColours(String(p.brand.id));
   const stock = useQuery({
     queryKey: ["availability", variant.id, "counts"],
@@ -92,31 +79,23 @@ function ProductView({ product: p, first, close }: { product: Product; first: Va
           {p.brand.name} · {p.category.name}
         </p>
         <button className={secondaryBtn} onClick={close}>
-          Close
+          {tr("Close")}
         </button>
       </div>
       <div className="grid gap-5 p-5 md:grid-cols-2">
         <div>
-          {selected ? (
-            <img
-              className="h-64 w-full rounded-xl bg-stone-50 object-contain md:h-96"
-              src={imageUrl(selected, "medium")}
-              alt={p.name}
-            />
-          ) : (
-            <div className="rounded-xl bg-stone-50 p-6 text-center text-stone-500">No photo yet</div>
-          )}
+          <ProductPhoto name={p.name} photo={selected} large />
           {photos.length > 1 && (
             <div className="my-3 flex flex-wrap gap-2">
               {photos.map((im) => (
                 <button
-                  key={im.id}
-                  onClick={() => setPhoto(im.id)}
+                  key={im.thumb}
+                  onClick={() => setPhoto(im.thumb)}
                   className={
-                    "rounded-lg border p-1 " + (im.id === selected ? "border-green-700" : "border-stone-200")
+                    "rounded-lg border p-1 " + (im === selected ? "border-green-700" : "border-stone-200")
                   }
                 >
-                  <img className="size-16 object-contain" src={imageUrl(im.id, "thumb")} alt="Show photo" />
+                  <img className="size-16 object-contain" src={im.thumb} alt="Show photo" />
                 </button>
               ))}
             </div>
@@ -152,7 +131,7 @@ function ProductView({ product: p, first, close }: { product: Product; first: Va
                     v.size,
                   ]
                     .filter(Boolean)
-                    .join(" · ") || "Standard"}
+                    .join(" · ") || tr("Standard")}
                 </button>
               ))}
           </div>
@@ -168,15 +147,15 @@ function ProductView({ product: p, first, close }: { product: Product; first: Va
                   : variant
               }
             />
-            {stock.isLoading && <p>Checking locations…</p>}
+            {stock.isLoading && <p>{tr("Checking locations…")}</p>}
             <ErrorText error={stock.error} />
             {stock.data?.godowns.map((g) => (
               <div className="mt-2 flex justify-between border-t border-stone-200 pt-2" key={g.godown}>
                 <span>{g.godown}</span>
-                <b>{g.counted ? g.quantity : "Not counted"}</b>
+                <b>{g.counted ? g.quantity : tr("Not counted")}</b>
               </div>
             ))}
-            {stock.data && <p className="pt-3 font-semibold">Total recorded · {stock.data.total}</p>}
+            {stock.data && <p className="pt-3 font-semibold">{tr("Total recorded ·")} {stock.data.total}</p>}
           </div>
           {p.description && <p>{p.description}</p>}
           {[p.dimensions, variant.dimensions].map(
@@ -199,7 +178,7 @@ function ProductView({ product: p, first, close }: { product: Product; first: Va
             ))}
           {can("catalogue.manage") && (
             <Link className={secondaryBtn} to={`/products/${p.id}/edit`}>
-              Edit product
+              {tr("Edit product")}
             </Link>
           )}
         </div>
@@ -212,19 +191,22 @@ export default function CatalogueGrid({
   products,
   colour,
   availability,
+  pending,
 }: {
+  pending: Map<number, PendingPhoto[]>;
   products: Product[];
   colour: string;
   availability: string;
 }) {
+  const tr = useText();
   const [open, setOpen] = useState<{ product: Product; first: Variant } | null>(null);
   return (
     <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-      {!products.length && <p>No products found.</p>}
+      {!products.length && <p>{tr("No products found.")}</p>}
       {products.map((p) => {
         const variants = p.variants.filter((v) => v.isActive);
-        const first =
-          variants.find(
+        const matches =
+          variants.filter(
             (v) =>
               (!colour ||
                 [v.colourCode, v.colour ?? v.libraryName].some((x) =>
@@ -236,8 +218,13 @@ export default function CatalogueGrid({
                 (availability === "uncounted" && !v.counted) ||
                 (availability === "order" && v.manufacturerAvailability?.startsWith("AVAILABLE")) ||
                 (availability === "discontinued" && v.manufacturerAvailability === "DISCONTINUED")),
-          ) ?? variants[0];
-        const id = pickImageId(p.images, first?.id);
+          );
+        const drafts = pending.get(p.id);
+        // Pick a photographed option without stepping outside a colour or stock filter.
+        const first = matches.find((v) => p.images.some((i) => i.kind === "PHOTO" && (!i.variantId || i.variantId === v.id)))
+          ?? matches.find((v) => drafts?.some((i) => !i.variantId || i.variantId === v.id))
+          ?? matches[0] ?? variants[0];
+        const photo = productPhotos(p.images, drafts, first?.id)[0];
         return (
           <button
             key={p.id}
@@ -245,18 +232,7 @@ export default function CatalogueGrid({
             className="flex flex-col overflow-hidden rounded-xl border border-stone-200 bg-white text-left transition hover:border-green-600 hover:shadow-md"
             onClick={() => setOpen({ product: p, first })}
           >
-            {id ? (
-              <img
-                className="h-48 w-full bg-stone-50 object-contain"
-                loading="lazy"
-                src={imageUrl(id, "thumb")}
-                alt={p.name}
-              />
-            ) : (
-              <div className="flex h-28 w-full items-center justify-center bg-stone-50 text-stone-400">
-                Photo unavailable
-              </div>
-            )}
+            <ProductPhoto photo={photo} name={p.name} />
             <div className="space-y-2 p-4">
               <p className="text-xs font-semibold uppercase tracking-wide text-green-800">
                 {p.brand.name} · {p.category.name}
@@ -275,7 +251,7 @@ export default function CatalogueGrid({
                   <p className="text-sm text-gray-500">
                     {[first.colour ?? first.libraryName, first.colourCode, first.size]
                       .filter(Boolean)
-                      .join(" · ") || "Standard"}
+                      .join(" · ") || tr("Standard")}
                   </p>
                   <Stock variant={first} />
                 </>
@@ -284,7 +260,7 @@ export default function CatalogueGrid({
           </button>
         );
       })}
-      {open && <ProductView {...open} close={() => setOpen(null)} />}
+      {open && <ProductView {...open} pending={pending.get(open.product.id)} close={() => setOpen(null)} />}
     </div>
   );
 }

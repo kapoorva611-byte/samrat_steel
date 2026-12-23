@@ -1,3 +1,4 @@
+import type { Prisma } from "../generated/prisma/client.js";
 import * as XLSX from "xlsx";
 import type { Response } from "express";
 import { AppError } from "../errors.js";
@@ -46,4 +47,14 @@ export async function readQuantities(file?: Express.Multer.File) {
     seen.add(sku);
     return { rowNumber, sku, quantity, error, data };
   });
+}
+
+// Match only the identifiers present in the sheet, including case-ambiguous
+// results. Callers still check active products and reject ambiguous SKUs.
+export async function sheetVariantIds(db: Prisma.TransactionClient, rows: { sku: string }[]) {
+  const keys = [...new Set(rows.map(row => normal(row.sku)).filter(Boolean))];
+  if (!keys.length) return [];
+  const matches = await db.$queryRaw<{ id: number }[]>`
+    SELECT id FROM product_variants WHERE lower(trim(sku)) = ANY(${keys}::text[])`;
+  return matches.map(m => m.id);
 }

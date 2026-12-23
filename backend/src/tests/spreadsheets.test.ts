@@ -36,6 +36,12 @@ it("imports model details, real formatted codes and multiple variants without ad
     const result=await admin.get("/api/stock/summary").query({search}).expect(200);
     expect(result.body.items[0].variants[0]).toMatchObject({totalUnits:0,counted:false});
   }
+  const first = await admin.get("/api/stock/summary?pageSize=1&status=uncounted").expect(200);
+  const next = await admin.get("/api/stock/summary?pageSize=1&page=2").expect(200);
+  expect(first.body).toMatchObject({page:1, pageSize:1, productCount:2, variantCount:3, totalUnits:0});
+  expect(first.body.items).toHaveLength(1);
+  expect(next.body.items[0].productId).not.toBe(first.body.items[0].productId);
+  await admin.get("/api/stock/summary?pageSize=101").expect(400);
   const csv="Brand,Category,Product Name,Model Code,SKU,Colour,Colour Code,Size\nRiverwood,Chairs,Dining Chair,AST-10,ast-10-bk,Black,08,Standard\nRiverwood,Chairs,Dining Chair,AST-10,AST-GR,Green,17,Standard\nOther,Chairs,Wrong,,AST-10-RD,,,\nOther,Tables,Desk,,,,,\n";
   const stage=await admin.post("/api/catalogue-imports").attach("file",Buffer.from(csv),"new.csv").expect(201);
   expect(stage.body.rows.filter((r:{error:string})=>r.error)).toHaveLength(1);
@@ -145,11 +151,19 @@ it("stages Excel photos by exact row and waits for rights confirmation",async()=
   const photo=(await admin.get(base).expect(200)).body.images[0];
   const product=await prisma.product.findFirstOrThrow({where:{modelCode:"LK-20"}});
   expect(photo).toMatchObject({proposedProductId:product.id,reviewStatus:"PENDING"});
+  expect((await admin.get("/api/catalogue-imports/pending-photos").expect(200)).body)
+    .toMatchObject([{id:photo.id,productId:product.id,row:4}]);
   const path=base+"/images/"+photo.id;
   await admin.get(path+"/preview").expect(200);
   await admin.patch(path).send({decision:"APPROVE"}).expect(400);
   expect(await prisma.productImage.count()).toBe(0);
-  await admin.patch(path).send({decision:"APPROVE",rightsStatus:"VERIFIED"}).expect(201);
+  const approved = await admin.patch(path).send({decision:"APPROVE",rightsStatus:"VERIFIED"}).expect(201);
+  const stored = await prisma.productImage.findUniqueOrThrow({where:{id:approved.body.id}});
+  expect(stored.fileKey).toBe("import-"+photo.id);
+  for (const size of ["thumb","medium"]) {
+    const res = await admin.get("/api/images/"+stored.id+"/"+size).expect(200).expect("Content-Type",/image\/webp/);
+    expect(await sharp(res.body).metadata()).toMatchObject({format:"webp",width:40,height:40});
+  }
   expect(await prisma.productImage.count({where:{productId:product.id}})).toBe(1);
 });
 it("refreshes stale previews, preserves history and groups distinct models of one product type",async()=>{

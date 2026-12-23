@@ -1,3 +1,4 @@
+import { useText } from "../language";
 import type { ReactNode } from "react";
 
 export const inputClass =
@@ -8,7 +9,8 @@ export const secondaryBtn =
   "inline-flex min-h-11 items-center gap-2 justify-center rounded-lg border border-gray-300 bg-white px-4 py-2 text-[15px] font-semibold shadow-sm text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50";
 
 export function PageHeader({ title, subtitle, children }: { title: string; subtitle?: string; children?: ReactNode }) {
-  return <div className="mb-6 flex flex-wrap items-end justify-between gap-3"><div><h1 className="text-2xl font-semibold tracking-tight text-gray-900 lg:text-3xl">{title}</h1>{subtitle && <p className="mt-1 text-[15px] text-gray-600">{subtitle}</p>}</div>{children}</div>;
+  const tr = useText();
+  return <div className="mb-6 flex flex-wrap items-end justify-between gap-3"><div><h1 className="text-2xl font-semibold tracking-tight text-gray-900 lg:text-3xl">{tr(title)}</h1>{subtitle && <p className="mt-1 text-[15px] text-gray-600">{tr(subtitle)}</p>}</div>{children}</div>;
 }
 
 export function Card({ children, className = "" }: { children: ReactNode; className?: string }) {
@@ -16,18 +18,23 @@ export function Card({ children, className = "" }: { children: ReactNode; classN
 }
 
 export function Field({ label, children }: { label: string; children: ReactNode }) {
-  return <label className="block min-w-0 text-[15px] font-medium text-gray-800">{label}{children}</label>;
+  const tr = useText();
+  return <label className="block min-w-0 text-[15px] font-medium text-gray-800">{tr(label)}{children}</label>;
 }
 
 export function ErrorText({ error }: { error: unknown }) {
+  const tr = useText();
   if (!error) return null;
-  return <p role="alert" className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{error instanceof Error ? error.message : "Something went wrong"}</p>;
+  return <p role="alert" className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{error instanceof Error ? tr(error.message) : tr("Something went wrong")}</p>;
 }
 
-export function Loading() { return <p className="py-6 text-sm text-gray-500">Loading...</p>; }
+export function Loading() {
+  const tr = useText();
+   return <p className="py-6 text-sm text-gray-500">{tr("Loading...")}</p>; }
 
 export function EmptyState({ title, hint }: { title: string; hint?: string }) {
-  return <div className="py-8 text-center"><p className="font-medium text-gray-700">{title}</p>{hint && <p className="mt-1 text-sm text-gray-500">{hint}</p>}</div>;
+  const tr = useText();
+  return <div className="py-8 text-center"><p className="font-medium text-gray-700">{tr(title)}</p>{hint && <p className="mt-1 text-sm text-gray-500">{tr(hint)}</p>}</div>;
 }
 
 const tones = {
@@ -39,7 +46,8 @@ const tones = {
 };
 
 export function Badge({ tone = "gray", children }: { tone?: keyof typeof tones; children: ReactNode }) {
-  return <span className={`inline-block whitespace-nowrap rounded-md px-2.5 py-1 text-sm font-medium ${tones[tone]}`}>{children}</span>;
+  const tr = useText();
+  return <span className={`inline-block break-words rounded-md px-2.5 py-1 text-sm font-medium ${tones[tone]}`}>{typeof children === "string" ? tr(children) : children}</span>;
 }
 
 const reasons: Record<string, { label: string; tone: keyof typeof tones }> = {

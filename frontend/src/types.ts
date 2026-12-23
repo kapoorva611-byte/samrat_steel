@@ -165,11 +165,15 @@ export type StaffUser = {
 };
 
 export type StockSummary = {
+  page: number;
+  pageSize: number;
+  locationTotals: { godownId: number; quantity: number }[];
   totalUnits: number;
   productCount: number;
   variantCount: number;
   items: {
     productId: number;
+    brandId: number;
     name: string;
     modelCode: string | null;
     series: string | null;
@@ -186,6 +190,8 @@ export type StockSummary = {
       colour: string | null;
       colourCode: string | null;
       swatchHex: string | null;
+      librarySampleId?: number;
+      libraryName?: string | null;
       size: string | null;
       totalUnits: number;
       godowns: { godownId: number; godown: string; quantity: number }[];

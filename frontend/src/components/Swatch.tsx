@@ -1,3 +1,4 @@
+import { useText } from "../language";
 import { imageUrl } from "../images";
 
 const SIZES = { sm: 20, md: 36, lg: 56 } as const;
@@ -25,6 +26,7 @@ export default function Swatch({
   code,
   hex,
   sampleImageId,
+  library,
   name,
   size = "md",
   showCode = false,
@@ -32,14 +34,16 @@ export default function Swatch({
   code?: string | null;
   hex?: string | null;
   sampleImageId?: number | null;
+  library?: { brandId: number; id: number };
   name?: string | null;
   size?: keyof typeof SIZES;
   showCode?: boolean;
 }) {
+  const tr = useText();
   const px = SIZES[size];
-  const state = swatchState(hex, sampleImageId);
-  const who = [code ? `code ${code}` : null, name].filter(Boolean).join(", ") || "no colour";
-  const title = `${who}: ${SWATCH_TEXT[state]}`;
+  const state = swatchState(hex, sampleImageId ?? library?.id);
+  const who = [code ? `${tr("code")} ${code}` : null, name].filter(Boolean).join(", ") || tr("no colour");
+  const title = `${who}: ${tr(SWATCH_TEXT[state])}`;
 
   const border =
     state === "verified" ? "border-2 border-gray-700" : state === "approximate" ? "border border-dashed border-gray-500" : "border border-gray-300";
@@ -53,7 +57,7 @@ export default function Swatch({
         className={`relative block shrink-0 overflow-hidden rounded-md ${border}`}
       >
         {state === "verified" && (
-          <img src={imageUrl(sampleImageId as number, "thumb")} alt="" className="h-full w-full object-cover" />
+          <img loading="lazy" decoding="async" src={sampleImageId ? imageUrl(sampleImageId, "thumb") : `/api/brands/${library!.brandId}/colours/${library!.id}/sample`} alt="" className="h-full w-full object-cover" />
         )}
         {state === "approximate" && <span className="block h-full w-full" style={{ backgroundColor: hex as string }} />}
         {state === "unknown" && (

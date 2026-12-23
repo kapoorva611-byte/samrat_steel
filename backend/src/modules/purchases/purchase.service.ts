@@ -1,3 +1,4 @@
+import { checkProposals, draftFor, resolveInvoiceModels, sourceKey, type InvoiceModel } from "./invoiceModels.js";
 import { mappingKey } from "./invoiceMatching.js";
 import { prisma } from "../../db.js";
 import { AppError } from "../../errors.js";
@@ -27,17 +28,21 @@ export async function createInvoice(input: {
   subtotal?: string; taxTotal?: string; discountTotal?: string; invoiceTotal?: string;
   originalDocumentKey?: string; originalDocumentName?: string; originalDocumentType?: string; extractionData?: unknown;
   sourceImportId?: number;
-  lines: { lineType?: "STOCK" | "CHARGE"; variantId?: number; description?: string; supplierProductCode?: string; invoiceQuantity: number; unitCost?: string; lineSubtotal?: string; taxRate?: string; taxAmount?: string; discountAmount?: string; lineTotal?: string }[];
+  lines: { newModel?: InvoiceModel; lineType?: "STOCK" | "CHARGE"; variantId?: number; description?: string; supplierProductCode?: string; invoiceQuantity: number; unitCost?: string; lineSubtotal?: string; taxRate?: string; taxAmount?: string; discountAmount?: string; lineTotal?: string }[];
 }) {
   const stockLines = input.lines.filter((line) => (line.lineType ?? "STOCK") === "STOCK");
   const stockVariantIds = stockLines.map((line) => line.variantId).filter((id): id is number => id !== undefined);
   if (new Set(stockVariantIds).size !== stockVariantIds.length) {
     throw new AppError("Each variant can appear only once on an invoice");
   }
-  if (stockVariantIds.length !== stockLines.length) throw new AppError("Every stock invoice line needs a catalogue variant");
+  const proposals = stockLines.filter((line) => line.newModel);
+  if (proposals.length && (!input.sourceImportId || proposals.some((line) => line.variantId !== undefined)))
+    throw new AppError("Review new models on an uploaded invoice.");
+  if (proposals.length) checkProposals(stockLines);
+  if (stockVariantIds.length + proposals.length !== stockLines.length) throw new AppError("Every stock invoice line needs a catalogue variant");
   if (!await prisma.supplier.findFirst({where:{id:input.supplierId,isActive:true}})) throw new AppError("Choose an active supplier");
   const variants = await prisma.productVariant.count({ where: { isActive:true, product:{isActive:true}, id: { in: stockVariantIds } } });
-  if (variants !== stockLines.length) throw new AppError("One or more variants do not exist");
+  if (variants !== stockVariantIds.length) throw new AppError("One or more variants do not exist");
   if (input.destinationGodownId && !(await prisma.godown.findFirst({ where: { id: input.destinationGodownId, isActive: true } }))) throw new AppError("Destination godown does not exist or is inactive");
   const normalized = input.invoiceNumber.trim().toLocaleLowerCase();
   const yearOf = (date:string)=>Number(date.slice(0,4))-Number(Number(date.slice(5,7))<4);
@@ -68,6 +73,18 @@ export async function createInvoice(input: {
         ...(line.taxAmount && { taxAmount: line.taxAmount }), ...(line.discountAmount && { discountAmount: line.discountAmount }), ...(line.lineTotal && { lineTotal: line.lineTotal }),
       })) },
     }, include: { supplier: true, destinationGodown: true, lines: { include: { variant: { include: { product: true } } } } } });
+    if (proposals.length) {
+      // The extraction snapshot records the admin's choice even after the real variant is linked.
+      const invoiceModels: Record<string, InvoiceModel> = {};
+      for (const p of proposals) {
+        const line = invoice.lines.find((l) => l.lineType === "STOCK" && sourceKey(l) === sourceKey(p));
+        if (!line || line.variantId !== null) throw new AppError("Check the new model's invoice line.", 409);
+        invoiceModels[line.id] = p.newModel!;
+      }
+      const extractionData = { ...(input.extractionData as object), invoiceModels };
+      await tx.purchaseInvoice.update({ where: { id: invoice.id }, data: { extractionData } });
+      invoice.extractionData = extractionData;
+    }
     for (const line of input.lines) {
       const key=mappingKey(line);
       if (line.lineType !== "CHARGE" && key && line.variantId && input.lines.filter(other=>mappingKey(other)===key).length===1) {
@@ -114,14 +131,14 @@ export async function submitGoodsReceipt(input: {
     for (const line of input.lines) {
       const invoiceLine = invoice.lines.find((candidate) => candidate.id === line.invoiceLineId)!;
       const variantId = invoiceLine.variantId;
-      if (variantId === null || invoiceLine.lineType !== "STOCK") throw new AppError("Goods receipts can only include stock invoice lines");
+      if (invoiceLine.lineType !== "STOCK" || (variantId === null && !draftFor(invoice.extractionData, invoiceLine.id))) throw new AppError("Goods receipts can only include stock invoice lines");
       if (line.usableQty === undefined && line.physicallyReceivedQty === undefined) throw new AppError("Enter the received quantity");
       const usableQty = line.usableQty ?? Math.max(0, (line.physicallyReceivedQty ?? 0) - line.damagedQty - line.rejectedQty);
       const physicallyReceivedQty = line.physicallyReceivedQty ?? usableQty + line.damagedQty + line.rejectedQty;
       if (usableQty + line.damagedQty + line.rejectedQty !== physicallyReceivedQty) throw new AppError("Usable, damaged and rejected quantities must equal total physically delivered");
       const remainingBeforeReceipt = invoiceLine.invoiceQuantity - (received.get(line.invoiceLineId) ?? 0) - (resolved.get(line.invoiceLineId) ?? 0);
       if (physicallyReceivedQty > remainingBeforeReceipt) {
-        throw new AppError(`Physically delivered quantity exceeds the outstanding invoice balance for variant ${variantId}`, 409);
+        throw new AppError(`Physically delivered quantity exceeds the outstanding invoice balance for ${variantId ?? invoiceLine.description}`, 409);
       }
       shortageByLine.set(line.invoiceLineId, Math.max(0, remainingBeforeReceipt - physicallyReceivedQty));
     }
@@ -142,7 +159,7 @@ export async function submitGoodsReceipt(input: {
   }, {timeout:60000});
 }
 
-export async function decideGoodsReceipt(input: { userId: number; receiptId: number; decision: "APPROVE" | "REJECT" | "RETURN"; rejectionReason?: string }) {
+export async function decideGoodsReceipt(input: { canManageCatalogue?: boolean; links?: { invoiceLineId: number; variantId: number }[]; userId: number; receiptId: number; decision: "APPROVE" | "REJECT" | "RETURN"; rejectionReason?: string }) {
   return prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT "id" FROM "goods_receipts" WHERE "id" = ${input.receiptId} FOR UPDATE`;
     const receipt = await tx.goodsReceipt.findUnique({
@@ -158,10 +175,22 @@ export async function decideGoodsReceipt(input: { userId: number; receiptId: num
         status: input.decision === "RETURN" ? "RETURNED" : "REJECTED", decidedById: input.userId, decidedAt: new Date(), rejectionReason: input.rejectionReason!.trim(),
       }, include: { invoice: { include: { supplier: true } }, godown: true, submittedBy: { select: { id: true, name: true } }, decidedBy: { select: { id: true, name: true } }, lines: { include: { invoiceLine: { include: { variant: { include: { product: true } } } } } } } });
     }
+    const missing = receipt.lines.filter((l) => l.invoiceLine.variantId === null && l.physicallyReceivedQty > 0);
+    if (missing.length && !input.canManageCatalogue)
+      throw new AppError("An admin with catalogue permission must approve these new models", 403);
+    const links = input.links ?? [];
+    if (new Set(links.map((l) => l.invoiceLineId)).size !== links.length ||
+        links.some((link) => !missing.some((row) => row.invoiceLineId === link.invoiceLineId)))
+      throw new AppError("Only unlinked models on this receipt may be matched.");
+    const models = await resolveInvoiceModels(tx, receipt.invoice, missing.map((l) => l.invoiceLine), input.userId, links);
     for (const line of receipt.lines) {
       const accepted = line.usableQty;
-      const variantId = line.invoiceLine.variantId;
-      if (variantId === null) throw new AppError("A receipt stock line has no catalogue variant", 409);
+      const variantId = line.invoiceLine.variantId ?? models.get(line.invoiceLineId);
+      if (!variantId) {
+        if (line.physicallyReceivedQty || accepted) throw new AppError("A receipt stock line has no catalogue variant", 409);
+        await tx.goodsReceiptLine.update({ where: { id: line.id }, data: { approvedQty: 0 } });
+        continue;
+      }
       let balanceAfter: number;
       if (accepted > 0) {
         const level = await tx.stockLevel.upsert({

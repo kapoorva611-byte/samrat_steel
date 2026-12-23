@@ -21,7 +21,42 @@ export function pickImageId(images: ImageRef[] | undefined, variantId?: number):
 
   const wholeProduct = photos.filter((i) => i.variantId === null);
   const main = wholeProduct.find((i) => i.isPrimary) ?? wholeProduct[0];
-  return (main ?? photos[0]).id;
+  return main?.id ?? (variantId === undefined ? photos[0].id : null);
+}
+
+export type PendingPhoto = {
+  id: number;
+  importId: number;
+  revision: string;
+  sampleCode?: string;
+  productId: number;
+  variantId: number | null;
+  name: string;
+  brand: string;
+  modelCode: string | null;
+  sku: string | null;
+  page: number | null;
+  sheet: string | null;
+  row: number | null;
+};
+
+export function previewUrl(photo: PendingPhoto, size: "thumb" | "medium" = "thumb") {
+  return `/api/catalogue-imports/${photo.importId}/images/${photo.id}/preview?size=${size}&revision=${encodeURIComponent(photo.revision)}`;
+}
+
+export type DisplayPhoto = { thumb: string; medium: string; pending: boolean };
+
+// Keep approved photos first. A draft is a private preview, never an image ID.
+export function productPhotos(images: ImageRef[], pending: PendingPhoto[] = [], variantId?: number): DisplayPhoto[] {
+  const matches = (photo: { variantId: number | null }) =>
+    variantId === undefined || photo.variantId === null || photo.variantId === variantId;
+  const main = pickImageId(images, variantId);
+  const approved = images.filter((i) => i.kind === "PHOTO" && matches(i))
+    .sort((a, b) => Number(b.id === main) - Number(a.id === main));
+  return [
+    ...approved.map(({ id }) => ({ thumb: imageUrl(id, "thumb"), medium: imageUrl(id, "medium"), pending: false })),
+    ...pending.filter((p) => !p.sampleCode && matches(p)).map((p) => ({ thumb: previewUrl(p), medium: previewUrl(p, "medium"), pending: true })),
+  ];
 }
 
 // The verified manufacturer colour sample of a variant, if one was uploaded

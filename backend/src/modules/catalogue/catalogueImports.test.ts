@@ -178,7 +178,12 @@ it("stages PDF drafts privately, matches invoices and preserves counted stock ac
     .post(draftPath + "/crop")
     .send({ page: 1, rowId: row.id, x: 0.1, y: 0.02, w: 0.5, h: 0.3 })
     .expect(201);
-  await admin.patch(edit).send({ data, verify: true }).expect(200);
+  const reviewed = (await admin.get(url)).body.rows[0];
+  const verify = { rows: [{ id: row.id, reviewedAt: reviewed.reviewedAt }] };
+  await staff.post(draftPath + "/verify-all").send(verify).expect(403);
+  expect((await admin.post(draftPath + "/verify-all").send(verify).expect(200)).body.verified).toBe(1);
+  expect((await admin.post(draftPath + "/verify-all").send(verify).expect(200)).body.verified).toBe(0);
+  expect(await prisma.product.count()).toBe(0);
   const godown = await prisma.godown.create({ data: { name: "Shop" } });
   await prisma.godownAssignment.create({
     data: {
@@ -205,11 +210,31 @@ it("stages PDF drafts privately, matches invoices and preserves counted stock ac
   expect((await staff.get("/api/products?search=OAK-1&colour=Azure")).body.total).toBe(1);
   expect((await staff.get("/api/stock/summary?search=OAK-1")).body.items[0].variants[0].counted).toBe(false);
   const imageUrl = url + "/images/" + cropped.body.id;
+  const pendingUrl = base + "/pending-photos";
+  await staff.get(pendingUrl).expect(403);
+  await staff.get(imageUrl + "/preview?size=medium").expect(403);
+  expect((await staff.get("/api/products?browse=true")).body.items[0].images).toEqual([]);
+  expect((await staff.get("/api/stock/summary")).body.items[0].images).toEqual([]);
+  // A PDF may provide an automatic photo as well as the admin's manual crop.
+  const drafts = (await admin.get(pendingUrl).expect(200)).body;
+  const pending = drafts.find((p: { id: number }) => p.id === cropped.body.id);
+  expect(pending).toMatchObject({ id: cropped.body.id, productId: variant.productId, page: 1, name: "Oak Chair" });
+  expect(pending).not.toHaveProperty("sourceFileKey");
+  await admin.get(imageUrl + "/preview?size=medium&revision=" + pending.revision).expect("Content-Type", /webp/).expect(200);
+  await admin.patch(imageUrl).send({ decision: "APPROVE", rightsStatus: "VERIFIED", revision: "stale" }).expect(409);
   await admin.patch(imageUrl).send({ decision: "APPROVE" }).expect(400);
-  await admin
+  const approved = await admin
     .patch(imageUrl)
-    .send({ decision: "APPROVE", rightsStatus: "VERIFIED", role: "PRIMARY" })
+    .send({ decision: "APPROVE", rightsStatus: "VERIFIED", role: "SECONDARY", revision: pending.revision })
     .expect(201);
+  expect((await admin.get(pendingUrl)).body).toEqual(drafts.filter((p: { id: number }) => p.id !== cropped.body.id));
+  const ref = { id: approved.body.id, kind: "PHOTO", isPrimary: true, variantId: null };
+  expect((await staff.get("/api/products?browse=true")).body.items[0].images[0]).toMatchObject(ref);
+  expect((await staff.get("/api/stock/summary")).body.items[0].images[0]).toMatchObject(ref);
+  await staff.get("/api/images/" + ref.id + "/thumb").expect("Content-Type", /webp/).expect(200);
+  await staff.get("/api/images/" + ref.id + "/medium").expect("Content-Type", /webp/).expect(200);
+  await admin.patch(imageUrl).send({ decision: "APPROVE", rightsStatus: "VERIFIED" }).expect(409);
+  expect(await prisma.stockMovement.count()).toBe(0);
   await prisma.stockLevel.create({ data: { variantId: variant.id, godownId: godown.id, quantity: 9 } });
   await prisma.product.update({ where: { id: variant.productId }, data: { description: "Keep" } });
   const next = await upload(createTextPdf("Product: Oak Chair"));

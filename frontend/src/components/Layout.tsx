@@ -1,9 +1,15 @@
+import { Suspense } from "react";
+import { Loading } from "./ui";
+import BrandLogo from "./BrandLogo";
+import { useText } from "../language";
+import LanguageToggle from "./LanguageToggle";
 import ThemeToggle from "./ThemeToggle";
 import { NavLink, Link, Outlet } from "react-router-dom";
 import { useState } from "react";
 import {
   LayoutDashboard,
   Package,
+  FileUp,
   Warehouse,
   ArrowLeftRight,
   History,
@@ -19,7 +25,6 @@ import {
   X,
   Store,
   ListChecks,
-  Armchair,
   type LucideIcon,
 } from "lucide-react";
 import { useAuth } from "../auth";
@@ -30,7 +35,10 @@ const sections: { title: string; items: NavItem[] }[] = [
   { title: "Home", items: [{ to: "/", label: "Dashboard", icon: LayoutDashboard, any: [] }] },
   {
     title: "Find items",
-    items: [{ to: "/products", label: "Products", icon: Package, any: ["catalogue.view"] }],
+    items: [
+      { to: "/products", label: "Products", icon: Package, any: ["catalogue.view"] },
+      { to: "/catalogue/imports?pdf=1", label: "Upload catalogue", icon: FileUp, any: ["catalogue.manage"] },
+    ],
   },
   {
     title: "Stock",
@@ -66,6 +74,7 @@ const sections: { title: string; items: NavItem[] }[] = [
 ];
 
 export default function Layout() {
+  const tr = useText();
   const { user, logout, can } = useAuth();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [menu, setMenu] = useState(false);
@@ -73,11 +82,11 @@ export default function Layout() {
   const labels: Record<string, string> = can("stock.manage")
     ? {}
     : manager
-      ? { "/stock": "My Godown Stock" }
+      ? { "/stock": tr("My Godown Stock") }
       : {
-          "/products": "Search Products",
-          "/stock": "Stock Availability",
-          "/stock/requests": "Customer Returns",
+          "/products": tr("Search Products"),
+          "/stock": tr("Stock Availability"),
+          "/stock/requests": tr("Customer Returns"),
         };
   const visibleSections = sections
     .map((section) => ({
@@ -93,7 +102,7 @@ export default function Layout() {
     }))
     .filter((section) => section.items.length > 0);
 
-  const today = new Date().toLocaleDateString("en-IN", {
+  const today = new Date().toLocaleDateString(document.documentElement.lang === "hi" ? "hi-IN" : "en-IN", {
     weekday: "long",
     day: "numeric",
     month: "long",
@@ -103,21 +112,18 @@ export default function Layout() {
 
   return (
     <div className="flex min-h-screen">
-      <aside className="sticky top-0 hidden h-screen w-64 shrink-0 flex-col bg-green-900 text-green-50 md:flex">
-        <div className="flex items-center gap-3 px-5 py-5">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-green-700 text-white">
-            <Armchair size={26} />
-          </div>
-          <div>
-            <p className="text-lg font-semibold leading-tight">Samrat Steel</p>
-            <p className="text-xs text-green-300">Darbhanga, Bihar</p>
-          </div>
+      <aside className="app-sidebar sticky top-0 hidden h-screen w-64 shrink-0 flex-col bg-green-900 text-green-50 md:flex">
+        <div className="px-5 py-5">
+          <Link to="/" className="block rounded" aria-label="Samrat Steel">
+            <BrandLogo tone="white" className="block w-full" />
+          </Link>
+          <p className="mt-2 text-xs text-green-300">{tr("Darbhanga, Bihar")}</p>
         </div>
         <nav className="flex-1 space-y-3 overflow-y-auto px-3 py-2">
           {visibleSections.map((section) => (
             <div key={section.title}>
               <p className="px-3 pb-1 text-xs font-semibold uppercase tracking-widest text-green-200">
-                {section.title}
+                {tr(section.title)}
               </p>
               <div className="space-y-0.5">
                 {section.items.map(({ to, label, icon: Icon }) => (
@@ -130,7 +136,7 @@ export default function Layout() {
                     }
                   >
                     <Icon size={19} />
-                    {label}
+                    {tr(label)}
                   </NavLink>
                 ))}
               </div>
@@ -144,7 +150,7 @@ export default function Layout() {
             </div>
             <div className="min-w-0">
               <p className="truncate text-sm font-medium">{user?.name}</p>
-              <p className="text-xs text-green-300">{user?.role}</p>
+              <p className="text-xs text-green-300">{tr(user?.role ?? "")}</p>
             </div>
           </div>
           <Link
@@ -152,41 +158,42 @@ export default function Layout() {
             className="flex items-center gap-3 rounded-lg px-3 py-2 text-sm text-green-100 hover:bg-green-800/60"
           >
             <KeyRound size={16} />
-            Change password
+            {tr("Change password")}
           </Link>
           <button
             onClick={() => setConfirmOpen(true)}
             className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm text-green-100 hover:bg-green-800/60"
           >
             <LogOut size={16} />
-            Log out
+            {tr("Log out")}
           </button>
         </div>
       </aside>
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-16 items-center justify-between border-b border-gray-200 bg-white px-4 md:px-8">
-          <Link to="/" className="flex items-center gap-2 font-semibold text-green-800 md:hidden">
-            <Armchair size={25} />
-            Samrat Steel
+        <header className="app-topbar flex min-h-16 flex-wrap gap-2 items-center justify-between border-b border-gray-200 bg-white px-2 md:px-5">
+          <Link to="/" className="flex min-h-11 min-w-11 items-center justify-center rounded md:hidden" aria-label="Samrat Steel">
+            <BrandLogo compact className="block w-10 min-[480px]:hidden" />
+            <BrandLogo className="hidden w-44 min-[480px]:block" />
           </Link>
-          <span className="hidden text-sm text-gray-600 md:inline">{today}</span>
-          <div className="flex items-center gap-2 md:gap-4">
-            <span className="hidden text-sm font-medium md:inline">
-              {user?.name} · {user?.role}
+          <span className="hidden text-sm text-gray-600 lg:inline">{today}</span>
+          <div className="ml-auto flex items-center gap-2">
+            <span className="hidden text-sm font-medium xl:inline">
+              {user?.name} · {tr(user?.role ?? "")}
             </span>
+            <LanguageToggle />
             <ThemeToggle />
             <button
               onClick={() => setMenu(true)}
-              className="flex min-h-11 items-center gap-2 rounded-lg bg-green-700 px-4 font-medium text-white md:hidden"
+              className="flex min-h-11 items-center gap-1 rounded-lg bg-green-700 px-2 font-medium text-white md:hidden"
             >
               <Menu size={20} />
-              Menu
+              {tr("Menu")}
             </button>
           </div>
         </header>
-        <Modal open={menu} onClose={() => setMenu(false)} title="Menu">
+        <Modal open={menu} onClose={() => setMenu(false)} title={tr("Menu")}>
           <button
-            aria-label="Close menu"
+            aria-label={tr("Close menu")}
             className="absolute right-4 top-4 p-2"
             onClick={() => setMenu(false)}
           >
@@ -196,7 +203,7 @@ export default function Layout() {
             {visibleSections.map((section) => (
               <div key={section.title}>
                 <p className="mb-1 text-xs font-semibold uppercase tracking-widest text-gray-500">
-                  {section.title}
+                  {tr(section.title)}
                 </p>
                 {section.items.map(({ to, label, icon: Icon }) => (
                   <NavLink
@@ -210,7 +217,7 @@ export default function Layout() {
                     }
                   >
                     <Icon size={21} />
-                    {label}
+                    {tr(label)}
                   </NavLink>
                 ))}
               </div>
@@ -218,11 +225,11 @@ export default function Layout() {
           </nav>
           <div className="mt-3 border-t border-gray-200 pt-3">
             <p>
-              {user?.name} · {user?.role}
+              {user?.name} · {tr(user?.role ?? "")}
             </p>
             <Link to="/account" onClick={() => setMenu(false)} className="my-4 flex items-center gap-3">
               <KeyRound size={18} />
-              Change password
+              {tr("Change password")}
             </Link>
             <button
               className="flex items-center gap-3 text-red-700"
@@ -232,17 +239,18 @@ export default function Layout() {
               }}
             >
               <LogOut size={18} />
-              Log out
+              {tr("Log out")}
             </button>
           </div>
         </Modal>
         <main className="mx-auto w-full max-w-7xl flex-1 p-4 sm:p-6 lg:p-8">
-          <Outlet />
+          <BrandLogo tone="print" className="mb-5 hidden w-52 print:block" />
+          <Suspense fallback={<Loading />}><Outlet /></Suspense>
         </main>
       </div>
       <ConfirmDialog
         open={confirmOpen}
-        title="Log out?"
+        title={tr("Log out?")}
         message="You will need to sign in again to continue."
         confirmLabel="Log out"
         onConfirm={() => {

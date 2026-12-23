@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { fork } from "node:child_process";
-import sharp from "sharp";
+import { stagePhotos } from "./catalogueMedia.js";
 import { z } from "zod";
 import { prisma } from "../../db.js";
 import { AppError } from "../../errors.js";
@@ -100,30 +100,19 @@ export function sameModel(a: Proposal, b: Proposal) {
     (a.modelCode && b.modelCode ? normal(a.modelCode) === normal(b.modelCode) : identity(a) === identity(b))
   );
 }
+async function stagePage(assets: PdfAsset[], sourceDocumentKey: string, page: number, saved: string[]) {
+  const files = assets.map((asset) => ({ buffer: asset.body, sourceName: "Page " + page + " " + asset.kind }));
+  const stored = await stagePhotos(files, saved);
+  return assets.map(({ body: _body, ...meta }, i) => ({
+    ...stored[i]!, sourcePage: page, sourceDocumentKey, sourceName: files[i]!.sourceName,
+    extractionMetadata: { ...meta, optimized: true },
+    confidence: meta.rowKey ? ("MEDIUM" as const) : ("LOW" as const),
+    matchEvidence: [meta.method],
+  }));
+}
+
 export async function stageImage(asset: PdfAsset, sourceDocumentKey: string, page: number, saved: string[]) {
-  const sourceFileKey = randomUUID() + ".webp",
-    thumbnailFileKey = randomUUID() + ".webp";
-  const { body, ...metadata } = asset;
-  const thumb = await sharp(body)
-    .resize(280, 280, { fit: "inside", withoutEnlargement: true })
-    .webp({ quality: 85 })
-    .toBuffer();
-  await saveObject(sourceFileKey, body, "image/webp");
-  saved.push(sourceFileKey);
-  await saveObject(thumbnailFileKey, thumb, "image/webp");
-  saved.push(thumbnailFileKey);
-  return {
-    sourcePage: page,
-    sourceDocumentKey,
-    sourceFileKey,
-    thumbnailFileKey,
-    mimeType: "image/webp",
-    sourceName: "Page " + page + " " + asset.kind,
-    extractionMetadata: metadata,
-    contentHash: createHash("sha256").update(body).digest("hex"),
-    confidence: asset.rowKey ? ("MEDIUM" as const) : ("LOW" as const),
-    matchEvidence: [asset.method],
-  };
+  return (await stagePage([asset], sourceDocumentKey, page, saved))[0]!;
 }
 type Result = PdfPage & { failed?: boolean; error?: string; done?: boolean };
 async function run(id: number) {
@@ -137,7 +126,6 @@ async function run(id: number) {
   });
   if (!claim.count) return;
   const body = await readObject(key);
-  const match = await catalogueIndex(prisma);
   const prior = await prisma.catalogueImportRow.findMany({
     where: { importId: id, status: { not: "REJECTED" } },
   });
@@ -179,6 +167,7 @@ async function run(id: number) {
       const count = seen.length;
       try {
         if (r.failed) throw new Error("Page unavailable");
+        const match = await catalogueIndex(prisma, r.rows.map(row => row.data));
         const rows = r.rows.map((row) => {
           const duplicate = seen.some((other) => sameModel(other, row.data));
           const plan = planPdf(
@@ -196,15 +185,7 @@ async function run(id: number) {
             sourceRows: [{ page: r.number, ocr: r.scanned }],
           };
         });
-        const images: Prisma.CatalogueImportImageCreateManyInput[] = [];
-        for (const a of r.assets)
-          images.push({ importId: id, ...(await stageImage(a, key, r.number, saved)) });
-        const duplicates = await prisma.catalogueImportImage.findMany({
-          where: { contentHash: { in: images.map((i) => i.contentHash!) } },
-          select: { id: true, contentHash: true },
-        });
-        const hashes = new Map(duplicates.map((d) => [d.contentHash, d.id]));
-        for (const image of images) image.duplicateOfImageId = hashes.get(image.contentHash!) ?? null;
+        const images = (await stagePage(r.assets, key, r.number, saved)).map((data) => ({ importId: id, ...data }));
         const next = {
           ...progress,
           done: [...progress.done, r.number],

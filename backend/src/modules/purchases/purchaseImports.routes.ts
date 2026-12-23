@@ -1,4 +1,5 @@
-import { invoiceMatcher } from "./invoiceMatching.js";
+import { invoiceModel } from "./invoiceModels.js";
+import { invoiceIndex } from "./invoiceMatching.js";
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { Router } from "express";
@@ -11,7 +12,7 @@ import { requirePermission } from "../../middleware/auth.js";
 import { validateBody } from "../../middleware/validate.js";
 import { readObject, saveObject } from "../../storage/imageStorage.js";
 import { createInvoice } from "./purchase.service.js";
-import { download, readQuantities, normal } from "../spreadsheets.js";
+import { download, readQuantities, normal, sheetVariantIds } from "../spreadsheets.js";
 import { removeObject } from "../../storage/imageStorage.js";
 import sharp from "sharp";
 import { extractPurchaseInvoice, type ExtractedPurchaseInvoice } from "./purchaseImport.parser.js";
@@ -100,17 +101,10 @@ purchaseImportsRouter.post(
       );
       if (matches.length === 1) supplierId = matches[0]!.id;
     }
-    const variants = await prisma.productVariant.findMany({
-      where: { isActive: true, product: { isActive: true } },
-      select: {
-        id: true,
-        sku: true,
-        colour: true,
-        colourCode: true,
-        size: true,
-        product: { select: { name: true, modelCode: true, brand: { select: { name: true } } } },
-      },
-    });
+    const variants = input.length ? await prisma.productVariant.findMany({
+      where: { id: { in: await sheetVariantIds(prisma, input) }, isActive: true, product: { isActive: true } },
+      select: { id: true, sku: true },
+    }) : [];
     const bySku = new Map<string, number | null>();
     for (const v of variants) bySku.set(normal(v.sku), bySku.has(normal(v.sku)) ? null : v.id);
     const lines: Prisma.PurchaseInvoiceImportLineCreateManyImportBatchInput[] = input.map(
@@ -131,11 +125,25 @@ purchaseImportsRouter.post(
         };
       },
     );
-    if (extracted) {
+    if (extracted?.lines.length) {
       const mappings = supplierId
         ? await prisma.supplierProductMapping.findMany({ where: { supplierId } })
         : [];
-      const match = invoiceMatcher(variants, mappings);
+      const { add, match } = invoiceIndex(mappings, extracted.lines);
+      let after = 0;
+      for (;;) {
+        const page = await prisma.productVariant.findMany({
+          where: { id: { gt: after }, isActive: true, product: { isActive: true } },
+          orderBy: { id: "asc" }, take: 500,
+          select: {
+            id: true, sku: true, colour: true, colourCode: true, size: true,
+            product: { select: { name: true, modelCode: true, brand: { select: { name: true } } } },
+          },
+        });
+        page.forEach(add);
+        if (page.length < 500) break;
+        after = page[page.length - 1]!.id;
+      }
       for (const line of extracted.lines) lines.push({ ...line, ...match(line, extracted.ocrUsed) });
     }
     const sourceFileKey = (sheet ? "local-sheet-" : "") + randomUUID();
@@ -362,6 +370,7 @@ purchaseImportsRouter.patch(
 );
 
 const lineSchema = z.object({
+  newModel: invoiceModel.nullable().optional(),
   skipped: z.boolean().optional(),
   draft: z.boolean().optional(),
   lineType: z.enum(["STOCK", "CHARGE"]),
@@ -484,12 +493,16 @@ purchaseImportsRouter.patch(
     if (!line) throw new AppError("Invoice import line not found", 404);
     if (line.importBatch.status !== "REVIEW")
       throw new AppError("Only invoice lines in review can be edited", 409);
-    const { skipped = false, draft = false, ...lineData } = req.body;
+    const { skipped = false, draft = false, newModel = null, ...lineData } = req.body;
+    if (newModel && !req.user!.permissions.includes("catalogue.manage"))
+      throw new AppError("Catalogue permission is required to propose a new model", 403);
+    if (newModel && (lineData.lineType !== "STOCK" || lineData.variantId !== null || lineData.matchClass !== "UNMATCHED"))
+      throw new AppError("Choose an existing variant or propose a new model.");
     if (
       !draft &&
       !skipped &&
       req.body.lineType === "STOCK" &&
-      (!req.body.variantId || !req.body.quantity || req.body.quantity <= 0)
+      ((!req.body.variantId && !newModel) || !req.body.quantity || req.body.quantity <= 0)
     )
       throw new AppError("Stock lines need a matched variant and positive quantity");
     if (req.body.lineType === "STOCK" && req.body.matchClass === "NON_STOCK_CHARGE")
@@ -505,6 +518,7 @@ purchaseImportsRouter.patch(
     const history = Array.isArray(previous.history) ? previous.history : [];
     const reviewedData = {
       ...previous,
+      newModel,
       skipped,
       history: [
         ...history,
@@ -551,18 +565,20 @@ purchaseImportsRouter.post("/:id/approve", requirePermission("purchases.manage")
   batch.lines = batch.lines.filter((line) => !(line.reviewedData as { skipped?: boolean } | null)?.skipped);
   if (!batch.lines.some((line) => line.lineType === "STOCK"))
     throw new AppError("Include at least one product to receive");
-  for (const line of batch.lines)
-    if (
-      line.lineType === "STOCK" &&
-      (!line.variantId ||
-        !line.quantity ||
-        line.quantity <= 0 ||
-        line.matchClass === "POSSIBLE" ||
-        line.matchClass === "UNMATCHED")
-    )
+  const proposed = new Map<number, z.infer<typeof invoiceModel>>();
+  for (const line of batch.lines) {
+    if (line.lineType !== "STOCK") continue;
+    const model = invoiceModel.safeParse((line.reviewedData as { newModel?: unknown } | null)?.newModel);
+    if (model.success && !line.variantId && line.matchClass === "UNMATCHED") {
+      if (!req.user!.permissions.includes("catalogue.manage"))
+        throw new AppError("Catalogue permission is required for new models", 403);
+      proposed.set(line.id, model.data);
+    }
+    if (!line.quantity || line.quantity <= 0 || (!proposed.has(line.id) && (!line.variantId || line.matchClass !== "EXACT")))
       throw new AppError(
-        `Line ${line.rowNumber} needs a manually confirmed catalogue match and positive quantity`,
+        `Line ${line.rowNumber} needs a confirmed existing variant or a reviewed new model and positive quantity`,
       );
+  }
   const attachment = (
     batch.extractedHeader as { document?: { key: string; name: string; type: string } } | null
   )?.document;
@@ -584,7 +600,8 @@ purchaseImportsRouter.post("/:id/approve", requirePermission("purchases.manage")
     lines: batch.lines.map((line) => ({
       lineType: line.lineType,
       ...(line.variantId !== null && { variantId: line.variantId }),
-      ...(line.description !== null && { description: line.description }),
+      ...(proposed.has(line.id) && { newModel: proposed.get(line.id)! }),
+      ...((line.description || proposed.has(line.id)) && { description: line.description || proposed.get(line.id)!.name }),
       ...(line.supplierProductCode !== null && { supplierProductCode: line.supplierProductCode }),
       invoiceQuantity: line.quantity ?? 0,
       ...(line.unitCost && { unitCost: line.unitCost.toString() }),

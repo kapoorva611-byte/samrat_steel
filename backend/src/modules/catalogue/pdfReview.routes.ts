@@ -46,6 +46,46 @@ pdfReviewRouter.post("/:id/retry", async (req, res) => {
   res.sendStatus(202);
 });
 
+// Verify the reviewed snapshot in one pass, without importing products or photos.
+pdfReviewRouter.post("/:id/verify-all", validateBody(z.object({
+  rows: z.array(z.object({ id: integer, reviewedAt: z.string().nullable() })).min(1).max(20000),
+})), async (req, res) => {
+  const importId = id(req.params.id);
+  const selected = new Map<number, string | null>(
+    req.body.rows.map((r: { id: number; reviewedAt: string | null }) => [r.id, r.reviewedAt]),
+  );
+  const result = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM catalogue_imports WHERE id=${importId} FOR UPDATE`;
+    const batch = await tx.catalogueImport.findUnique({ where: { id: importId } });
+    if ((batch?.pdfProgress as unknown as Progress | null)?.state !== "READY")
+      throw new AppError("Wait for the PDF to finish", 409);
+    const rows = await tx.catalogueImportRow.findMany({
+      where: { importId, status: { not: "REJECTED" } }, orderBy: { id: "asc" },
+    });
+    const data = (row: typeof rows[number]) => (row.reviewedData ?? row.extractedData) as unknown as Proposal;
+    const match = await catalogueIndex(tx, rows.filter(r => selected.has(r.id)).map(data));
+    const approved: number[] = [];
+    for (const row of rows) {
+      if (row.status !== "PENDING" || row.error || !selected.has(row.id) ||
+          selected.get(row.id) !== (row.reviewedAt?.toISOString() ?? null)) continue;
+      const old = row.matchInfo as { page: number; productId: number | null; newVariants: number; overwrite?: string[] };
+      const model = data(row);
+      if (old.overwrite?.length || model.brand !== (batch!.pdfProgress as unknown as Progress).brand ||
+          rows.some((other) => other.id !== row.id && sameModel(model, data(other)))) continue;
+      const plan = planPdf(match, model, old.page, "");
+      if (plan.status !== "APPROVED" || plan.matchInfo.productId !== old.productId ||
+          plan.matchInfo.newVariants !== old.newVariants) continue;
+      approved.push(row.id);
+    }
+    const { count } = await tx.catalogueImportRow.updateMany({
+      where: { importId, id: { in: approved }, status: "PENDING" },
+      data: { status: "APPROVED", reviewedById: req.user!.id, reviewedAt: new Date() },
+    });
+    return { verified: count, skipped: selected.size - count };
+  }, { timeout: 60000 });
+  res.json(result);
+});
+
 pdfReviewRouter.patch("/:id/rows/:rowId", validateBody(pdfReview), async (req, res) => {
   const importId = id(req.params.id),
     rowId = id(req.params.rowId);
@@ -63,7 +103,7 @@ pdfReviewRouter.patch("/:id/rows/:rowId", validateBody(pdfReview), async (req, r
       brand: progress.brand,
       variants: data.variants.map((v) => Object.fromEntries(Object.entries(v).filter(([, val]) => val))),
     };
-    const plan = planPdf(await catalogueIndex(tx), clean, page, "", overwrite);
+    const plan = planPdf(await catalogueIndex(tx, [clean]), clean, page, "", overwrite);
     if (verify) {
       if (plan.error) throw new AppError(plan.error);
       const other = await tx.catalogueImportRow.findMany({

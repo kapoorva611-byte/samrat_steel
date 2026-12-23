@@ -1,3 +1,4 @@
+import { useText } from "../language";
 import { useEffect, useRef, type ReactNode } from "react";
 import { primaryBtn, secondaryBtn } from "./ui";
 
@@ -57,19 +58,20 @@ export function ConfirmDialog({
   onConfirm: () => void;
   onCancel: () => void;
 }) {
+  const tr = useText();
   const confirmClass = danger
     ? "inline-flex items-center justify-center rounded-lg bg-red-700 px-4 py-2 text-sm font-medium text-white hover:bg-red-800"
     : primaryBtn;
 
   return (
-    <Modal open={open} onClose={onCancel} title={title}>
-      <p className="text-sm text-gray-600">{message}</p>
+    <Modal open={open} onClose={onCancel} title={tr(title)}>
+      <p className="text-sm text-gray-600">{tr(message)}</p>
       <div className="mt-6 flex justify-end gap-3">
         <button autoFocus onClick={onCancel} className={secondaryBtn}>
-          Cancel
+          {tr("Cancel")}
         </button>
         <button onClick={onConfirm} className={confirmClass}>
-          {confirmLabel}
+          {tr(confirmLabel)}
         </button>
       </div>
     </Modal>

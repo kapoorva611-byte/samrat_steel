@@ -137,3 +137,30 @@ html[data-theme="dark"] {
   aside .border-green-800 { border-color: #2e5244; }
   :focus-visible { outline-color: var(--highlight); }
 }
+
+/* Keep touch controls readable on compact phones and Hindi text unclipped. */
+:lang(hi) { letter-spacing: normal; }
+html:lang(hi) body { line-height: 1.6; }
+html:lang(hi) .text-xs { font-size: .875rem; line-height: 1.5; }
+@media (max-width: 767px) {
+  main { overflow-wrap: anywhere; }
+  main .text-xs { font-size: .875rem; line-height: 1.45; }
+  main :is(select, input, textarea) { min-width: 0; max-width: 100%; }
+  main :is(a,button):not(.absolute) { white-space: normal; }
+  .receipt-count td { min-width: 0; }
+}
+
+.brand-logo img { width: 100%; height: auto; object-fit: contain; }
+.brand-logo .brand-dark, [data-theme="dark"] .brand-logo .brand-light { display: none; }
+[data-theme="dark"] .brand-logo .brand-dark { display: block; }
+
+@media print {
+  .app-sidebar, .app-topbar { display: none; }
+  html, body, main, main * {
+    color-scheme: light;
+    background: white !important;
+    color: black !important;
+    box-shadow: none !important;
+  }
+  main > .brand-logo { break-after: avoid; }
+}

@@ -4,7 +4,7 @@ import multer from "multer";
 import { prisma } from "../../db.js";
 import type { Prisma } from "../../generated/prisma/client.js";
 import { AppError } from "../../errors.js";
-import { download, normal, readQuantities } from "../spreadsheets.js";
+import { download, normal, readQuantities, sheetVariantIds } from "../spreadsheets.js";
 import { adjustInTransaction } from "./stock.service.js";
 
 export const stockImports = Router();
@@ -16,7 +16,7 @@ async function preview(db: Prisma.TransactionClient, godownId: number, mode: str
   const location = await db.godown.findFirst({ where: { id: godownId, isActive: true } });
   if (!location) throw new AppError("Choose an active godown");
   const variants = await db.productVariant.findMany({
-    where: { isActive: true, product: { isActive: true } },
+    where: { id: { in: await sheetVariantIds(db, input) }, isActive: true, product: { isActive: true } },
     select: { id: true, sku: true, product: { select: { name: true } }, colour: true, size: true,
       stockLevels: { where: { godownId }, select: { quantity: true, updatedAt: true, countedAt: true } },
       stockMovements: { where: { godownId }, take: 1, select: { id: true } } },

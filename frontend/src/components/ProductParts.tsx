@@ -31,7 +31,8 @@ export function VariantList({ product }: { product: Product }) {
             size="sm"
             code={v.colourCode}
             hex={v.swatchHex}
-            name={v.colour}
+            name={v.colour ?? v.libraryName}
+            library={v.librarySampleId ? { brandId: product.brand.id, id: v.librarySampleId } : undefined}
             sampleImageId={sampleImageId(product.images, v.id)}
           />
           <span>{variantLabel(v)}</span>

@@ -22,9 +22,10 @@ function problem(res: Response, data: { error?: string; details?: { field: strin
 
 export async function api<T>(
   path: string,
-  options: { method?: string; body?: unknown } = {}
+  options: { method?: string; body?: unknown; signal?: AbortSignal } = {}
 ): Promise<T> {
   const res = await fetch(`/api${path}`, {
+    signal: options.signal,
     method: options.method ?? "GET",
     headers: options.body ? { "Content-Type": "application/json" } : undefined,
     body: options.body ? JSON.stringify(options.body) : undefined,
