@@ -1,3 +1,4 @@
+import { sellingPrice } from "./purchase.schemas.js";
 import { invoiceModel } from "./invoiceModels.js";
 import { invoiceIndex } from "./invoiceMatching.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -8,7 +9,7 @@ import { z } from "zod";
 import type { Prisma } from "../../generated/prisma/client.js";
 import { prisma } from "../../db.js";
 import { AppError } from "../../errors.js";
-import { requirePermission } from "../../middleware/auth.js";
+import { canSetPrices, requirePermission } from "../../middleware/auth.js";
 import { validateBody } from "../../middleware/validate.js";
 import { readObject, saveObject } from "../../storage/imageStorage.js";
 import { createInvoice } from "./purchase.service.js";
@@ -70,7 +71,7 @@ purchaseImportsRouter.post(
       (await prisma.purchaseInvoiceImport.findFirst({ where: { sourceHash, status: "IMPORTED" } }))
     )
       throw new AppError("This file has already been approved. Check invoice history.", 409);
-    const input = sheet ? await readQuantities(file) : [];
+    const input = sheet ? await readQuantities(file, "invoice") : [];
     if (input.length > 500) throw new AppError("Use up to 500 lines per invoice");
     let extracted: ExtractedPurchaseInvoice | undefined;
     let extractionError: string | null = null;
@@ -109,27 +110,35 @@ purchaseImportsRouter.post(
     for (const v of variants) bySku.set(normal(v.sku), bySku.has(normal(v.sku)) ? null : v.id);
     const lines: Prisma.PurchaseInvoiceImportLineCreateManyImportBatchInput[] = input.map(
       ({ rowNumber, sku, quantity, error, data }) => {
-        const unitCost = data["unit cost"] || data.price || null;
+        const rates = [data["unit cost"], data.rate, data["purchase rate"], data["unit price"], data.price, data["cost price"]]
+          .filter((value): value is string => !!value).map(value => value.trim().replace(/^(?:₹|Rs\.?|INR)\s*/i, "").replace(/(?<=\d),(?=\d\d(?:\d)?(?:,|\.|$))/g, ""));
+        if (rates.some(r => Number(r) !== Number(rates[0])))
+          throw new AppError("Row " + rowNumber + ": Check the purchase rate columns");
+        const unitCost = rates[0] || null;
         if (error || !quantity || (unitCost && !/^\d{1,10}(\.\d{1,2})?$/.test(unitCost)))
           throw new AppError("Row " + rowNumber + ": " + (error || "Check quantity and unit cost"));
         const variantId = bySku.get(normal(sku)) ?? null;
         return {
           rowNumber,
           rawText: JSON.stringify(data),
-          supplierProductCode: sku,
+          supplierProductCode: sku || null,
           quantity,
           unitCost,
-          description: data.description ?? null,
+          description: data.description || null,
           variantId,
           matchClass: variantId ? ("EXACT" as const) : ("UNMATCHED" as const),
         };
       },
     );
-    if (extracted?.lines.length) {
+    // Spreadsheet descriptions use the same review-only suggestions as printed invoices.
+    const unnamedCodes = lines.filter(l => !l.supplierProductCode);
+    const descriptions = unnamedCodes.map(line => ({ supplierProductCode: null, description: line.description ?? null }));
+    const candidates = extracted?.lines ?? descriptions;
+    if (candidates.length) {
       const mappings = supplierId
         ? await prisma.supplierProductMapping.findMany({ where: { supplierId } })
         : [];
-      const { add, match } = invoiceIndex(mappings, extracted.lines);
+      const { add, match } = invoiceIndex(mappings, candidates);
       let after = 0;
       for (;;) {
         const page = await prisma.productVariant.findMany({
@@ -144,7 +153,11 @@ purchaseImportsRouter.post(
         if (page.length < 500) break;
         after = page[page.length - 1]!.id;
       }
-      for (const line of extracted.lines) lines.push({ ...line, ...match(line, extracted.ocrUsed) });
+      if (extracted) {
+        for (const line of extracted.lines) lines.push({ ...line, ...match(line, extracted.ocrUsed) });
+      } else {
+        unnamedCodes.forEach((line, i) => Object.assign(line, match(descriptions[i]!, false)));
+      }
     }
     const sourceFileKey = (sheet ? "local-sheet-" : "") + randomUUID();
     await saveObject(sourceFileKey, file.buffer, sourceType);
@@ -175,6 +188,7 @@ purchaseImportsRouter.post(
                 references: extracted.references,
                 printedQuantity: extracted.printedQuantity,
                 ocrUsed: extracted.ocrUsed,
+                checkRates: extracted.ocrUsed && /\bRate\b/i.test(extracted.rawText),
               },
             }),
           },
@@ -269,6 +283,7 @@ purchaseImportsRouter.get("/:id/source", requirePermission("purchases.manage"), 
 });
 
 const headerSchema = z.object({
+  reviewedQuantity: z.number().int().positive().max(2147483647).optional(),
   supplierId: z.number().int().positive(),
   invoiceNumber: z.string().trim().min(1).max(100),
   invoiceDate: z.string().date().nullable().optional(),
@@ -323,8 +338,9 @@ purchaseImportsRouter.patch(
     });
     if (!batch) throw new AppError("Invoice import not found", 404);
     if (batch.status !== "REVIEW") throw new AppError("Only an invoice import in review can be edited", 409);
+    const {reviewedQuantity, ...fields} = req.body;
     const data = {
-      ...req.body,
+      ...fields,
       ...(req.body.invoiceDate !== undefined && {
         invoiceDate: req.body.invoiceDate ? new Date(`${req.body.invoiceDate}T00:00:00.000Z`) : null,
       }),
@@ -340,6 +356,7 @@ purchaseImportsRouter.patch(
       at: new Date().toISOString(),
       userId: req.user!.id,
       before: {
+        reviewedQuantity: oldMetadata.reviewedQuantity ?? null,
         supplierId: batch.supplierId,
         invoiceNumber: batch.invoiceNumber,
         invoiceDate: batch.invoiceDate?.toISOString() ?? null,
@@ -350,6 +367,7 @@ purchaseImportsRouter.patch(
         destinationGodownId: batch.destinationGodownId,
       },
       after: {
+        reviewedQuantity: reviewedQuantity ?? oldMetadata.reviewedQuantity ?? null,
         supplierId: req.body.supplierId,
         invoiceNumber: req.body.invoiceNumber,
         invoiceDate: req.body.invoiceDate ?? null,
@@ -363,13 +381,14 @@ purchaseImportsRouter.patch(
     res.json(
       await prisma.purchaseInvoiceImport.update({
         where: { id, status: "REVIEW" },
-        data: { ...data, extractedHeader: { ...oldMetadata, revisions: [...revisions, revision] } },
+        data: { ...data, extractedHeader: { ...oldMetadata, ...(reviewedQuantity !== undefined && {reviewedQuantity}), revisions: [...revisions, revision] } },
       }),
     );
   },
 );
 
 const lineSchema = z.object({
+  sellingPrice: sellingPrice.nullable().optional(),
   newModel: invoiceModel.nullable().optional(),
   skipped: z.boolean().optional(),
   draft: z.boolean().optional(),
@@ -378,7 +397,7 @@ const lineSchema = z.object({
   variantId: z.number().int().positive().nullable(),
   description: z.string().trim().max(500).nullable(),
   supplierProductCode: z.string().trim().max(120).nullable(),
-  quantity: z.number().int().nonnegative().nullable(),
+  quantity: z.number().int().nonnegative().max(2147483647).nullable(),
   unitCost: z
     .string()
     .regex(/^\d+(\.\d{1,2})?$/)
@@ -410,7 +429,7 @@ const newLineSchema = z.object({
   variantId: z.number().int().positive().nullable().default(null),
   description: z.string().trim().max(500).nullable().default(null),
   supplierProductCode: z.string().trim().max(120).nullable().default(null),
-  quantity: z.number().int().nonnegative().nullable().default(null),
+  quantity: z.number().int().nonnegative().max(2147483647).nullable().default(null),
   unitCost: z
     .string()
     .regex(/^\d+(\.\d{1,2})?$/)
@@ -493,7 +512,9 @@ purchaseImportsRouter.patch(
     if (!line) throw new AppError("Invoice import line not found", 404);
     if (line.importBatch.status !== "REVIEW")
       throw new AppError("Only invoice lines in review can be edited", 409);
-    const { skipped = false, draft = false, newModel = null, ...lineData } = req.body;
+    const { skipped = false, draft = false, newModel = null, sellingPrice: price = null, ...lineData } = req.body;
+    if (price && !canSetPrices(req.user!)) throw new AppError("Only Admin can set prices", 403);
+    if (price && lineData.lineType !== "STOCK") throw new AppError("Charges cannot have a selling price");
     if (newModel && !req.user!.permissions.includes("catalogue.manage"))
       throw new AppError("Catalogue permission is required to propose a new model", 403);
     if (newModel && (lineData.lineType !== "STOCK" || lineData.variantId !== null || lineData.matchClass !== "UNMATCHED"))
@@ -518,6 +539,7 @@ purchaseImportsRouter.patch(
     const history = Array.isArray(previous.history) ? previous.history : [];
     const reviewedData = {
       ...previous,
+      sellingPrice: price,
       newModel,
       skipped,
       history: [
@@ -526,6 +548,7 @@ purchaseImportsRouter.patch(
           at: new Date().toISOString(),
           userId: req.user!.id,
           before: {
+            sellingPrice: previous.sellingPrice ?? null,
             lineType: line.lineType,
             matchClass: line.matchClass,
             variantId: line.variantId,
@@ -565,6 +588,25 @@ purchaseImportsRouter.post("/:id/approve", requirePermission("purchases.manage")
   batch.lines = batch.lines.filter((line) => !(line.reviewedData as { skipped?: boolean } | null)?.skipped);
   if (!batch.lines.some((line) => line.lineType === "STOCK"))
     throw new AppError("Include at least one product to receive");
+  const header = batch.extractedHeader as {
+    reviewedQuantity?: number;
+    extracted?: { printedQuantity?: number | null; checkRates?: boolean; ocrUsed?: boolean };
+  } | null;
+  const expected = header?.reviewedQuantity ?? header?.extracted?.printedQuantity;
+  const goods = batch.lines.filter(line => line.lineType === "STOCK");
+  const pieces = goods.reduce((sum,line) => sum + (line.quantity ?? 0), 0);
+  if (expected != null && pieces !== expected)
+    throw new AppError("The item quantities do not match the total pieces on the bill.");
+  if (header?.extracted?.checkRates && goods.some(line => line.unitCost === null))
+    throw new AppError("Enter the missing purchase rates from the bill.");
+  if (header?.extracted?.ocrUsed) {
+    for (const line of goods) {
+      if (!line.quantity || !line.unitCost || !line.lineSubtotal) continue;
+      const difference = line.unitCost.times(line.quantity).minus(line.discountAmount ?? 0).minus(line.lineSubtotal);
+      if (difference.abs().gt(1))
+        throw new AppError(`Check the quantity, rate and discount on item ${line.rowNumber}.`);
+    }
+  }
   const proposed = new Map<number, z.infer<typeof invoiceModel>>();
   for (const line of batch.lines) {
     if (line.lineType !== "STOCK") continue;
@@ -584,6 +626,7 @@ purchaseImportsRouter.post("/:id/approve", requirePermission("purchases.manage")
   )?.document;
   const invoice = await createInvoice({
     userId: req.user!.id,
+    canPrice: canSetPrices(req.user!),
     supplierId: batch.supplierId,
     invoiceNumber: batch.invoiceNumber,
     ...(batch.invoiceDate && { invoiceDate: batch.invoiceDate.toISOString().slice(0, 10) }),
@@ -604,6 +647,9 @@ purchaseImportsRouter.post("/:id/approve", requirePermission("purchases.manage")
       ...((line.description || proposed.has(line.id)) && { description: line.description || proposed.get(line.id)!.name }),
       ...(line.supplierProductCode !== null && { supplierProductCode: line.supplierProductCode }),
       invoiceQuantity: line.quantity ?? 0,
+      ...(line.lineType === "STOCK" && (line.reviewedData as {sellingPrice?:string} | null)?.sellingPrice && {
+        sellingPrice: sellingPrice.parse((line.reviewedData as {sellingPrice:string}).sellingPrice),
+      }),
       ...(line.unitCost && { unitCost: line.unitCost.toString() }),
       ...(line.lineSubtotal && { lineSubtotal: line.lineSubtotal.toString() }),
       ...(line.taxRate && { taxRate: line.taxRate.toString() }),

@@ -2,6 +2,7 @@ import "dotenv/config";
 import bcrypt from "bcryptjs";
 import { prisma } from "../db.js";
 import { PERMISSIONS } from "../auth/permissions.js";
+import { INITIAL_PASSWORD_LENGTH } from "../auth/password.js";
 
 const BILLING_STAFF_PERMISSIONS = ["catalogue.view", "stock.view", "returns.record"];
 const GODOWN_MANAGER_PERMISSIONS = [...BILLING_STAFF_PERMISSIONS, "stock.request", "stock.transfer"];
@@ -10,9 +11,9 @@ async function main() {
   const email = process.env.ADMIN_EMAIL?.trim().toLowerCase();
   const password = process.env.ADMIN_PASSWORD;
 
-  if (!email || !password || password.length < 10) {
+  if (!email || !password || password.length < INITIAL_PASSWORD_LENGTH) {
     throw new Error(
-      "Set ADMIN_EMAIL and an ADMIN_PASSWORD of 10+ characters in .env",
+      `Set ADMIN_EMAIL and an ADMIN_PASSWORD of ${INITIAL_PASSWORD_LENGTH}+ characters in .env`,
     );
   }
 

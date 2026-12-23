@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
+import AppStatus from "./components/AppStatus";
 import App from "./App";
 import { AuthProvider } from "./auth";
 import "@fontsource/ibm-plex-sans/400.css";
@@ -12,6 +13,7 @@ import "./index.css";
 
 const queryClient = new QueryClient({
   defaultOptions: {
+    mutations: { networkMode: "always", retry: false },
     queries: {
       retry: (failures, error) => failures < 1 && (!(error instanceof ApiError) || error.status >= 500),
     },
@@ -23,6 +25,7 @@ createRoot(document.getElementById("root")!).render(
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
         <AuthProvider>
+          <AppStatus />
           <App />
         </AuthProvider>
       </BrowserRouter>

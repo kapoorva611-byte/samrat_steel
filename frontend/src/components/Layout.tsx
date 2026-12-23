@@ -1,3 +1,5 @@
+import GlobalSearch from "./GlobalSearch";
+import { usePreference } from "../cataloguePrefs";
 import { Suspense } from "react";
 import { Loading } from "./ui";
 import BrandLogo from "./BrandLogo";
@@ -44,6 +46,7 @@ const sections: { title: string; items: NavItem[] }[] = [
     title: "Stock",
     items: [
       { to: "/stock", label: "Stock overview", icon: Warehouse, any: ["stock.view"] },
+      { to: "/reports/slow", label: "Slow-moving stock", icon: History, any:["stock.manage"] },
       { to: "/movements", label: "Movement history", icon: History, any: ["stock.manage"] },
       { to: "/godowns", label: "Godowns & Showrooms", icon: MapPin, any: ["godowns.manage"] },
       {
@@ -65,6 +68,7 @@ const sections: { title: string; items: NavItem[] }[] = [
     items: [
       { to: "/purchases", label: "Purchase Invoices", icon: FileText, any: ["purchases.manage"] },
       { to: "/approvals", label: "Pending Approvals", icon: ClipboardCheck, any: ["stock.manage"] },
+      { to: "/purchases/suggested", label: "Suggested purchases", icon: ListChecks, any:["purchases.manage"] },
       { to: "/suppliers", label: "Suppliers", icon: Store, any: ["purchases.manage"] },
       { to: "/receive", label: "Receive goods", icon: Truck, any: ["stock.request"] },
       { to: "/submissions", label: "My submissions", icon: ListChecks, any: ["stock.request"] },
@@ -77,6 +81,10 @@ export default function Layout() {
   const tr = useText();
   const { user, logout, can } = useAuth();
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [collapsed, fold] = usePreference<string[]>("collapsed",[]);
+  function toggle(title:string) {
+    fold(collapsed.includes(title)?collapsed.filter(v=>v!==title):[...collapsed,title]);
+  }
   const [menu, setMenu] = useState(false);
   const manager = can("stock.request") && !can("stock.manage");
   const labels: Record<string, string> = can("stock.manage")
@@ -95,19 +103,13 @@ export default function Layout() {
         .filter(
           (item) =>
             !(can("stock.manage") && ["/receive", "/submissions"].includes(item.to)) &&
-            !(manager && item.to === "/products"),
+            !(item.to === "/purchases/suggested" && !can("stock.manage")),
         )
         .map((item) => ({ ...item, label: labels[item.to] ?? item.label }))
         .filter((item) => item.any.length === 0 || item.any.some(can)),
     }))
     .filter((section) => section.items.length > 0);
 
-  const today = new Date().toLocaleDateString(document.documentElement.lang === "hi" ? "hi-IN" : "en-IN", {
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-    year: "numeric",
-  });
   const initial = user?.name?.charAt(0).toUpperCase() ?? "?";
 
   return (
@@ -119,14 +121,14 @@ export default function Layout() {
           </Link>
           <p className="mt-2 text-xs text-green-300">{tr("Darbhanga, Bihar")}</p>
         </div>
-        <nav className="flex-1 space-y-3 overflow-y-auto px-3 py-2">
+        <nav className="flex-1 space-y-1 overflow-y-auto px-3 py-2">
           {visibleSections.map((section) => (
             <div key={section.title}>
-              <p className="px-3 pb-1 text-xs font-semibold uppercase tracking-widest text-green-200">
-                {tr(section.title)}
-              </p>
+              <button className="flex min-h-10 w-full items-center justify-between px-3 pb-1 text-xs font-semibold uppercase tracking-widest text-green-200" aria-expanded={!collapsed.includes(section.title)} onClick={()=>toggle(section.title)}>
+                  {tr(section.title)} <span aria-hidden>{collapsed.includes(section.title)?"+":"−"}</span>
+                </button>
               <div className="space-y-0.5">
-                {section.items.map(({ to, label, icon: Icon }) => (
+                {!collapsed.includes(section.title) && section.items.map(({ to, label, icon: Icon }) => (
                   <NavLink
                     key={to}
                     to={to}
@@ -175,11 +177,12 @@ export default function Layout() {
             <BrandLogo compact className="block w-10 min-[480px]:hidden" />
             <BrandLogo className="hidden w-44 min-[480px]:block" />
           </Link>
-          <span className="hidden text-sm text-gray-600 lg:inline">{today}</span>
+          {can("catalogue.view") && !user?.mustChangePassword && <GlobalSearch/>}
           <div className="ml-auto flex items-center gap-2">
             <span className="hidden text-sm font-medium xl:inline">
               {user?.name} · {tr(user?.role ?? "")}
             </span>
+            <span className="hidden text-sm text-green-800 md:inline">● {tr("Online")}</span>
             <LanguageToggle />
             <ThemeToggle />
             <button
@@ -202,10 +205,10 @@ export default function Layout() {
           <nav className="space-y-3">
             {visibleSections.map((section) => (
               <div key={section.title}>
-                <p className="mb-1 text-xs font-semibold uppercase tracking-widest text-gray-500">
-                  {tr(section.title)}
-                </p>
-                {section.items.map(({ to, label, icon: Icon }) => (
+                <button className="flex min-h-10 w-full items-center justify-between mb-1 text-xs font-semibold uppercase tracking-widest text-gray-500" aria-expanded={!collapsed.includes(section.title)} onClick={()=>toggle(section.title)}>
+                  {tr(section.title)} <span aria-hidden>{collapsed.includes(section.title)?"+":"−"}</span>
+                </button>
+                {!collapsed.includes(section.title) && section.items.map(({ to, label, icon: Icon }) => (
                   <NavLink
                     key={to}
                     to={to}

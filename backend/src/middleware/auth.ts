@@ -14,7 +14,8 @@ function authenticate(allowPendingPasswordChange: boolean) {
 
     const user = await prisma.user.findUnique({
       where: { id: userId },
-      include: { role: true },
+      select: { id: true, name: true, isActive: true, mustChangePassword: true,
+        role: { select: { name: true, permissions: true } } },
     });
 
     if (!user || !user.isActive) {
@@ -37,6 +38,10 @@ function authenticate(allowPendingPasswordChange: boolean) {
     };
     next();
   };
+}
+
+export function canSetPrices(user: NonNullable<Express.Request["user"]>) {
+  return user.role === "Admin" && user.permissions.includes("catalogue.manage");
 }
 
 export const requireAuth = authenticate(false);

@@ -32,7 +32,7 @@ export const specificationsSchema = z
   .max(30);
 
 export const variantInputSchema = z.object({
-  sku: text(60).transform((s) => s.toUpperCase()).optional(),
+  sku: z.string().trim().max(60).nullish().transform(s => s?.toUpperCase() || undefined),
   colourCode: text(30).optional(),
   colour: text(60).optional(),
   size: text(60).optional(),

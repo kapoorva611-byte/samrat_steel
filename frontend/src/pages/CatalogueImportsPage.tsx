@@ -50,6 +50,8 @@ type Batch = {
   id: number;
   sourceName: string;
   status: string;
+  sourceType: string;
+  remaining: number;
   uploadedAt: string;
   rows: ImportRow[];
   images: ImportImage[];
@@ -61,7 +63,11 @@ export default function CatalogueImportsPage() {
   const pending = usePendingPhotos();
   const [params, setParams] = useSearchParams();
   const pdf = params.has("pdf");
-  const [selected, setSelected] = useState<number | null>(null);
+  const selected = Number(params.get("batch"));
+  function setSelected(id: number, isPdf = pdf) {
+    setParams(isPdf ? { pdf: "1", batch: String(id) } : { batch: String(id) });
+    setLimit(50);
+  }
   const [file, setFile] = useState<File | null>(null);
   const [productIds, setProductIds] = useState<Record<number, string>>({});
   const [variantIds, setVariantIds] = useState<Record<number, string>>({});
@@ -72,7 +78,8 @@ export default function CatalogueImportsPage() {
     queryKey: ["catalogue-imports"],
     queryFn: () => api<Omit<Batch, "rows" | "images">[]>("/catalogue-imports"),
   });
-  const currentId = selected ?? batches.data?.[0]?.id ?? null;
+  const currentId = Number.isSafeInteger(selected) && selected > 0 ? selected :
+    batches.data?.find(b => (b.sourceType === "application/pdf") === pdf)?.id ?? null;
   const batch = useQuery({
     queryKey: ["catalogue-import", currentId],
     queryFn: () => api<Batch & PdfBatch>(`/catalogue-imports/${currentId}?compact=true`),
@@ -145,6 +152,10 @@ export default function CatalogueImportsPage() {
   const valid = classicRows.filter(
     (row) => !row.error && ["PENDING", "APPROVED"].includes(row.status) && row.matchInfo.rowNumbers,
   );
+  const media = <>
+    <PhotoReview key={"swatches-" + currentId} photos={pending.swatches.filter(p => p.importId === currentId)} />
+    <PhotoReview key={currentId} photos={pending.photos.filter(p => p.importId === currentId)} />
+  </>;
   const errors = classicRows.filter((r) => r.error);
   return (
     <div>
@@ -179,8 +190,7 @@ export default function CatalogueImportsPage() {
           </a>
           <Card className="mb-5">
             <p className="mb-3 text-sm">
-              New products start at 0 recorded. Quantity columns are ignored. Use Stock overview to record
-              actual counts. Photos can be embedded in Excel or added later.
+              {tr("Leave SKU blank to generate it. Enter quantities separately in Stock overview. Photos can be added later.")}
             </p>
             <div className="flex flex-wrap items-center gap-3">
               <input
@@ -203,34 +213,32 @@ export default function CatalogueImportsPage() {
       )}
       <ErrorText error={batches.error ?? batch.error ?? pending.error} />
       <div className="grid gap-5 lg:grid-cols-[240px_minmax(0,1fr)]">
-        <Card>
-          <h2 className="mb-3 font-semibold">{tr("Import history")}</h2>
+        <details className="min-w-0 self-start rounded-xl border border-gray-200 bg-white p-4">
+          <summary className="cursor-pointer py-2 font-semibold">{tr("Import history")} ({batches.data?.length ?? 0})</summary>
           <div className="space-y-2">
             {batches.data?.map((item) => (
               <button
                 key={item.id}
                 onClick={() => {
-                  setSelected(item.id);
-                  setLimit(50);
+                  setSelected(item.id, item.sourceType === "application/pdf");
                 }}
                 className={`block w-full rounded-lg border p-3 text-left text-sm ${item.id === currentId ? "border-green-700 bg-green-50" : "border-gray-200"}`}
               >
                 <span className="block truncate font-medium">{item.sourceName}</span>
                 <span className="text-gray-500">
-                  {item.status} · {new Date(item.uploadedAt).toLocaleDateString()}
+                  {new Date(item.uploadedAt).toLocaleDateString("en-IN")} · {item.remaining ? item.remaining + " " + tr("to review") : item.status === "COMPLETED" ? tr("Added") : tr("Open")}
                 </span>
               </button>
             ))}
           </div>
-        </Card>
+        </details>
         <div className="min-w-0 space-y-5">
-          <PhotoReview key={"swatches-" + currentId} photos={pending.swatches.filter((p) => p.importId === currentId)} />
-          <PhotoReview key={currentId} photos={pending.photos.filter((p) => p.importId === currentId)} />
           {batch.data?.pdfProgress ? (
-            <PdfReview batch={batch.data} key={batch.data.id} refresh={refresh} />
+            <PdfReview media={media} batch={batch.data} key={batch.data.id} refresh={refresh} />
           ) : (
             batch.data && (
               <>
+                {media}
                 <Card>
                   <h2 className="break-all font-semibold">{batch.data.sourceName}</h2>
                   <p className="my-2 text-sm">
@@ -296,7 +304,7 @@ export default function CatalogueImportsPage() {
                           {p.variants?.map((v, i) => (
                             <p key={i}>
                               {[
-                                v.sku || "Automatic SKU",
+                                v.sku || tr("Automatic SKU"),
                                 v.colour,
                                 v.colourCode,
                                 v.size,

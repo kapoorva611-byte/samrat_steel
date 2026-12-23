@@ -4,6 +4,7 @@ import bcrypt from "bcryptjs";
 import { app } from "../app.js";
 import { prisma } from "../db.js";
 import { resetDb } from "./helpers.js";
+import { loginWith } from "./login.js";
 
 beforeEach(async () => {
   await resetDb();
@@ -224,6 +225,25 @@ describe("access control", () => {
 
     const movement = await prisma.stockMovement.findFirstOrThrow();
     expect(movement.createdById).toBe(user.id);
+  });
+
+  it("requires ten characters for temporary passwords and six for personal passwords", async () => {
+    const admin = await loginWith(["users.manage"], "owner@example.test");
+    const role = await prisma.role.findUniqueOrThrow({ where: { name: "Billing Staff" } });
+    const account = { name: "New staff", email: "new@example.test", roleId: role.id };
+    await admin.post("/api/users").send({ ...account, password: "abc123456" }).expect(400);
+    const created = await admin.post("/api/users").send({ ...account, password: "abc1234567" }).expect(201);
+    const reset = `/api/users/${created.body.id}/reset-password`;
+    await admin.post(reset).send({ password: "def123456" }).expect(400);
+    await admin.post(reset).send({ password: "def1234567" }).expect(200);
+    const staff = request.agent(app);
+    await staff.post("/api/auth/login").send({ email: account.email, password: "def1234567" }).expect(200);
+    await staff.post("/api/auth/change-password").send({ currentPassword: "def1234567", newPassword: "ghi78" }).expect(400);
+    await staff.get("/api/stock/levels").expect(403);
+    await staff.post("/api/auth/change-password").send({ currentPassword: "def1234567", newPassword: "ghi789" }).expect(200);
+    await staff.get("/api/stock/levels").expect(200);
+    await request(app).post("/api/auth/login").send({ email: account.email, password: "ghi789" }).expect(200);
+    await staff.post("/api/auth/change-password").send({ currentPassword: "ghi789", newPassword: "abc456" }).expect(200);
   });
 
   it("blocks everything except a password change while one is pending", async () => {

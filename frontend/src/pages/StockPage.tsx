@@ -106,7 +106,10 @@ export default function StockPage() {
     <PageHeader title={tr("Stock overview")} subtitle="Find a product or check stock by location.">
       <div className="flex flex-wrap gap-2">
         {can("stock.manage") && (
-          <button className={primaryBtn} aria-controls="stock-import" aria-expanded={importing}
+          <Link className={primaryBtn} to="/stock/actions?receive=1">{tr("Add stock")}</Link>
+        )}
+        {can("stock.manage") && (
+          <button className={secondaryBtn} aria-controls="stock-import" aria-expanded={importing}
             onClick={() => setSearchParams(importing ? {} : { import: "1" })}>
             {importing ? tr("Hide stock import") : tr("Import stock quantities")}
           </button>

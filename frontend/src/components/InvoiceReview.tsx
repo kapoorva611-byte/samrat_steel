@@ -1,3 +1,5 @@
+import { validRupees } from "../format";
+import { InvoiceAmounts } from "./InvoiceAmounts";
 import { useText } from "../language";
 import { useState } from "react";
 import { ExternalLink, Plus, Check } from "lucide-react";
@@ -7,11 +9,15 @@ import { Card, Field, Badge, inputClass, primaryBtn, secondaryBtn } from "./ui";
 import Modal from "./Modal";
 import VariantPicker from "./VariantPicker";
 import GodownSelect from "./GodownSelect";
-import type { InvoiceImport, InvoiceModel, ImportLine, Supplier } from "../pages/PurchasesPage";
+import type { InvoiceImport, ImportLine, Supplier } from "../pages/PurchasesPage";
 
 const modelFields = {
-  name: "Model name", brand: "Brand", category: "Category (optional)", modelCode: "Model code (optional)",
-  colour: "Colour (optional)", size: "Size (optional)",
+  name: "Model name",
+  brand: "Brand",
+  category: "Category (optional)",
+  modelCode: "Model code (optional)",
+  colour: "Colour (optional)",
+  size: "Size (optional)",
 };
 export default function InvoiceReview({
   batch,
@@ -40,7 +46,7 @@ export default function InvoiceReview({
   const [picker, setPicker] = useState<ImportLine | null>(null);
   const [verified, setVerified] = useState(false);
   const [newSupplier, setNewSupplier] = useState(false);
-  const { can } = useAuth();
+  const { can, canPrice } = useAuth();
   const [sharedBrand, setBrand] = useState("");
   const [sharedCategory, setCategory] = useState("");
   const brands = useBrands();
@@ -57,47 +63,101 @@ export default function InvoiceReview({
   const unmatched = stock.filter((l) => !l.variantId && !l.reviewedData?.newModel);
   function propose(line: ImportLine) {
     const newModel = {
-      name: line.description || line.supplierProductCode || "", brand: sharedBrand.trim(),
-      category: sharedCategory.trim(), modelCode: "", colour: "", size: "",
+      name: line.description || line.supplierProductCode || "",
+      brand: sharedBrand.trim(),
+      category: sharedCategory.trim(),
+      modelCode: "",
+      colour: "",
+      size: "",
     };
-    rowChange(line.id, { reviewedData: { ...line.reviewedData, newModel }, matchClass: "UNMATCHED", variantId: null, variant: null });
+    rowChange(line.id, {
+      reviewedData: { ...line.reviewedData, newModel },
+      matchClass: "UNMATCHED",
+      variantId: null,
+      variant: null,
+    });
   }
   const missing = stock.filter(
     (l) =>
       (l.reviewedData?.newModel
         ? !l.reviewedData.newModel.name.trim() || !l.reviewedData.newModel.brand.trim()
-        : !l.variantId || l.matchClass !== "EXACT") || !Number.isInteger(l.quantity) || Number(l.quantity) < 1,
+        : !l.variantId || l.matchClass !== "EXACT") ||
+      !Number.isInteger(l.quantity) ||
+      Number(l.quantity) < 1 ||
+      Number(l.quantity) > 2147483647,
   );
   const suggestions = missing.filter((l) => l.variantId && l.matchClass === "POSSIBLE");
   const count = stock.reduce((n, l) => n + (l.quantity ?? 0), 0);
-  const printed = batch.extractedHeader?.extracted?.printedQuantity;
+  const scanned = batch.extractedHeader?.extracted?.ocrUsed;
+  const printed =
+    batch.extractedHeader?.reviewedQuantity === undefined
+      ? batch.extractedHeader?.extracted?.printedQuantity
+      : batch.extractedHeader.reviewedQuantity;
+  const validCount =
+    printed == null
+      ? !batch.extractedHeader?.extracted?.printedQuantity
+      : Number.isInteger(printed) && printed > 0 && printed <= 2147483647;
+  const mismatch = printed != null && printed !== count;
+  const rateMissing = batch.extractedHeader?.extracted?.checkRates && stock.some((line) => !line.unitCost);
+  const attention = batch.lines.filter(
+    (l) =>
+      missing.includes(l) ||
+      (!l.reviewedData?.skipped &&
+        l.lineType === "STOCK" &&
+        ((batch.extractedHeader?.extracted?.checkRates && !l.unitCost) ||
+          (l.unitCost && !validRupees(l.unitCost)))),
+  );
   const duplicate =
     new Set(stock.map((l) => l.variantId).filter(Boolean)).size !== stock.filter((l) => l.variantId).length;
-  const issue = !batch.supplierId
-    ? tr("Choose the supplier.")
-    : !batch.invoiceNumber?.trim()
-      ? tr("Enter the invoice number.")
-      : !batch.destinationGodownId
-        ? tr("Choose the destination.")
-        : !stock.length
-          ? tr("Add a product.")
-          : missing.length
-            ? "Check the product and quantity on " + missing.length + " highlighted row(s)."
-            : duplicate
-              ? "Combine rows for the same product and colour before continuing."
-              : "";
+  const badPrice = batch.lines.find(
+    (l) =>
+      !l.reviewedData?.skipped &&
+      ((l.unitCost && !validRupees(l.unitCost)) ||
+        (l.reviewedData?.sellingPrice &&
+          (!validRupees(l.reviewedData.sellingPrice) || Number(l.reviewedData.sellingPrice) <= 0))),
+  );
+  const priced = stock.filter((l) => l.reviewedData?.sellingPrice).length;
+  const issue = mismatch
+    ? tr("Check the quantities against the bill.")
+    : !validCount
+      ? tr("Enter the total pieces on the bill.")
+      : rateMissing
+        ? tr("Enter the missing purchase rates from the bill.")
+        : scanned && rowWarning(batch)
+          ? rowWarning(batch)
+          : badPrice
+            ? tr("Check the price on row") + " " + badPrice.rowNumber
+            : !batch.supplierId
+              ? tr("Choose the supplier.")
+              : !batch.invoiceNumber?.trim()
+                ? tr("Enter the invoice number.")
+                : !batch.destinationGodownId
+                  ? tr("Choose the destination.")
+                  : !stock.length
+                    ? tr("Add a product.")
+                    : missing.length
+                      ? tr("Check the product and quantity on each marked row.")
+                      : duplicate
+                        ? "Combine rows for the same product and colour before continuing."
+                        : "";
   function update(patch: Partial<InvoiceImport>) {
     setVerified(false);
     change(patch);
   }
   function rowChange(id: number, patch: Partial<ImportLine>) {
     setVerified(false);
+    if (patch.reviewedData) {
+      const previous = batch.lines.find((l) => l.id === id)?.reviewedData;
+      patch.reviewedData = { ...previous, ...patch.reviewedData };
+    }
     edit(id, patch);
   }
   return (
     <fieldset disabled={busy} className="min-w-0 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="min-w-0 break-all font-semibold">{batch.sourceName}</h2>
+        <h2 className="min-w-0 w-full truncate text-sm font-medium text-gray-600 sm:w-auto sm:flex-1">
+          {batch.sourceName}
+        </h2>
         <button className={secondaryBtn} onClick={save}>
           {tr("Save draft")}
         </button>
@@ -108,22 +168,35 @@ export default function InvoiceReview({
       </div>
       {!sheet && (
         <details>
-          <summary>See invoice and text</summary>
-          <div className="mt-2 grid gap-3 xl:grid-cols-2">
+          <summary>{tr("See invoice and text")}</summary>
+          <div className="mt-2 space-y-3">
             {batch.sourceType === "application/pdf" ? (
-              <iframe src={original} title={tr("Supplier invoice")} className="h-[32rem] w-full rounded-lg" />
+              <iframe
+                loading="lazy"
+                src={original}
+                title={tr("Supplier invoice")}
+                className="h-[32rem] w-full rounded-lg"
+              />
             ) : (
-              <img src={original} alt="Supplier invoice" className="max-h-[32rem] w-full object-contain" />
+              <img
+                loading="lazy"
+                src={original}
+                alt="Supplier invoice"
+                className="max-h-[32rem] w-full object-contain"
+              />
             )}
-            <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-white p-4 text-sm">
-              {batch.rawText || "No readable text"}
-            </pre>
+            <details>
+              <summary>{tr("Original text")}</summary>
+              <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-white p-4 text-sm">
+                {batch.rawText || "No readable text"}
+              </pre>
+            </details>
           </div>
         </details>
       )}
       {batch.extractedHeader?.extracted?.ocrUsed && (
         <p className="rounded-lg bg-amber-50 px-4 py-3 text-sm text-amber-950">
-          Read from a photo. Check the quantities, prices and totals carefully.
+          {tr("Check the date, names and prices against the photo.")}
         </p>
       )}
       {batch.extractionError && (
@@ -169,9 +242,9 @@ export default function InvoiceReview({
               onChange={(e) => update({ invoiceNumber: e.target.value })}
             />
           </Field>
-          <Field label="Invoice date">
+          <Field label={scanned && !batch.invoiceDate ? "Check the bill date" : "Invoice date"}>
             <input
-              className={inputClass}
+              className={inputClass + (scanned && !batch.invoiceDate ? " border-amber-600" : "")}
               type="date"
               value={batch.invoiceDate?.slice(0, 10) ?? ""}
               onChange={(e) => update({ invoiceDate: e.target.value })}
@@ -227,48 +300,129 @@ export default function InvoiceReview({
         )}
       </Card>
       <Card>
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-lg font-semibold">{tr("2. Check the items")}</h2>
           <Badge tone="green">
-            {stock.length} products · {count} units
+            {stock.length} {tr("Products")} · {count.toLocaleString("en-IN")} {tr("units")}
           </Badge>
         </div>
-        {can("catalogue.manage") && <>
-          <datalist id="bill-brands">{brands.data?.map((b) => <option key={b.id} value={b.name} />)}</datalist>
-          <datalist id="bill-categories">{categories.data?.map((c) => <option key={c.id} value={c.name} />)}</datalist>
-          {unmatched.length > 0 && <div className="mb-4 rounded-lg bg-green-50 p-3">
-            <p className="font-semibold">Missing from the catalogue?</p>
-            <p className="mb-2 text-sm">Use the names on this bill. Check the brand and each model. New models are saved when the count is approved.</p>
-            <div className="flex flex-wrap items-end gap-2">
-              <Field label="Brand for new models"><input list="bill-brands" className={inputClass} maxLength={100} value={sharedBrand} onChange={(e) => setBrand(e.target.value)} /></Field>
-              <Field label="Category (optional)"><input list="bill-categories" className={inputClass} maxLength={100} value={sharedCategory} onChange={(e) => setCategory(e.target.value)} /></Field>
-              <button className={secondaryBtn} disabled={!sharedBrand.trim()} onClick={() => {
-                for (const line of unmatched) propose(line);
-                setExceptions(false);
-              }}>{tr("Use all unmatched items")} ({unmatched.length})</button>
-            </div>
-          </div>}
-        </>}
-        {printed != null && printed !== count && (
-          <p className="mb-3 rounded-lg bg-amber-50 p-3 font-medium text-amber-900">
-            The bill shows {printed} units. The rows add up to {count}. Check for missing or extra items.
+        {(printed != null || scanned) && (
+          <div
+            className={
+              "mb-4 flex flex-wrap items-center gap-3 rounded-lg px-3 py-2 " +
+              (mismatch ? "bg-amber-50 text-amber-950" : "bg-gray-50")
+            }
+          >
+            <label className="flex items-center gap-3 text-sm font-medium">
+              {tr("Total pieces on bill")}
+              <input
+                className={inputClass + " !mt-0 !w-24 shrink-0"}
+                type="number"
+                min="1"
+                max="2147483647"
+                step="1"
+                inputMode="numeric"
+                value={printed ?? ""}
+                onChange={(e) =>
+                  update({
+                    extractedHeader: {
+                      ...batch.extractedHeader,
+                      reviewedQuantity: e.target.value ? Number(e.target.value) : null,
+                    },
+                  })
+                }
+              />
+            </label>
+            {mismatch ? (
+              <p role="alert" className="min-w-40 flex-1 text-sm font-semibold">
+                {tr("Items add up to")} {count.toLocaleString("en-IN")}.{" "}
+                {tr("Check the quantities against the bill.")}
+              </p>
+            ) : (
+              printed != null && (
+                <span className="flex items-center gap-1 text-sm font-semibold text-green-800">
+                  <Check size={17} />
+                  {tr("Quantities match")}
+                </span>
+              )
+            )}
+          </div>
+        )}
+        {can("catalogue.manage") && (
+          <>
+            <datalist id="bill-brands">
+              {brands.data?.map((b) => (
+                <option key={b.id} value={b.name} />
+              ))}
+            </datalist>
+            <datalist id="bill-categories">
+              {categories.data?.map((c) => (
+                <option key={c.id} value={c.name} />
+              ))}
+            </datalist>
+            {unmatched.length > 1 && (
+              <details className="mb-3 rounded-lg border border-gray-200 px-3">
+                <summary className="cursor-pointer py-3 font-semibold text-green-800">
+                  {tr("Add several new models")} ({unmatched.length})
+                </summary>
+                <p className="mt-1 text-sm text-gray-600">
+                  {tr("Check the names first. Models are created after count approval.")}
+                </p>
+                <div className="grid gap-3 py-3 sm:grid-cols-2 xl:grid-cols-3">
+                  <Field label="Brand for new models">
+                    <input
+                      list="bill-brands"
+                      className={inputClass}
+                      maxLength={100}
+                      value={sharedBrand}
+                      onChange={(e) => setBrand(e.target.value)}
+                    />
+                  </Field>
+                  <Field label="Category (optional)">
+                    <input
+                      list="bill-categories"
+                      className={inputClass}
+                      maxLength={100}
+                      value={sharedCategory}
+                      onChange={(e) => setCategory(e.target.value)}
+                    />
+                  </Field>
+                  <button
+                    className={secondaryBtn + " self-end"}
+                    disabled={!sharedBrand.trim() || mismatch}
+                    onClick={() => {
+                      for (const line of unmatched) propose(line);
+                      setExceptions(false);
+                    }}
+                  >
+                    {tr("Use all unmatched items")} ({unmatched.length})
+                  </button>
+                </div>
+              </details>
+            )}
+          </>
+        )}
+        {canPrice && (
+          <p className="mb-3 text-sm text-gray-600">
+            {tr("Buy is the supplier rate per piece. Leave Sell blank to keep the current price.")}
           </p>
         )}
-        <div className="mb-3 flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             aria-pressed={!exceptions}
             className={!exceptions ? primaryBtn : secondaryBtn}
             onClick={() => setExceptions(false)}
           >
-            All items
+            {tr("All items")}
           </button>
           <button
             aria-pressed={exceptions}
             className={exceptions ? primaryBtn : secondaryBtn}
             onClick={() => setExceptions(true)}
           >
-            Needs attention ({missing.length})
+            {tr("Needs attention")} ({attention.length})
           </button>
+
           {suggestions.length > 0 && (
             <button
               className={secondaryBtn}
@@ -286,101 +440,200 @@ export default function InvoiceReview({
             </button>
           )}
         </div>
-        {exceptions && !missing.length && (
+        {exceptions && !attention.length && (
           <p className="text-green-700">All items have a product and quantity.</p>
         )}
         <div className="divide-y divide-gray-200">
-          {(exceptions ? missing : batch.lines).map((line) => {
+          {(exceptions ? attention : batch.lines).map((line) => {
             const charge = line.lineType === "CHARGE";
             const skip = line.reviewedData?.skipped;
             const item = line.variant;
             const model = line.reviewedData?.newModel;
             const changeRow = (patch: Partial<ImportLine>) => rowChange(line.id, patch);
             return (
-              <div key={line.id} className={"p-3 " + (missing.includes(line) ? "bg-amber-50" : "")}>
-                <div className="grid items-center gap-3 lg:grid-cols-[minmax(0,1fr)_6rem_8rem_auto]">
+              <div key={line.id} className="py-2">
+                <div className="flex items-center justify-between gap-2 text-sm">
+                  <span className="flex min-w-0 items-center gap-2 font-semibold">
+                    <span className="inline-grid h-7 min-w-7 place-items-center rounded-full bg-gray-100 text-gray-700">
+                      {line.rowNumber}
+                    </span>
+                    {skip ? (
+                      tr("Skipped")
+                    ) : charge ? (
+                      tr("Charge")
+                    ) : model ? (
+                      tr("New model")
+                    ) : line.matchClass === "EXACT" && item ? (
+                      <span className="flex gap-1 text-green-800">
+                        <Check size={17} />
+                        {tr("Matched")}
+                      </span>
+                    ) : (
+                      <span className="text-amber-800">{tr(item ? "Check match" : "Not matched")}</span>
+                    )}
+                  </span>
+                  <button
+                    className="min-h-10 shrink-0 px-1 text-sm font-medium text-gray-600 underline"
+                    onClick={() => changeRow({ reviewedData: { ...line.reviewedData, skipped: !skip } })}
+                  >
+                    {tr(skip ? "Restore item" : "Skip row")}
+                  </button>
+                </div>
+                <div className="grid min-w-0 items-start gap-3 lg:grid-cols-[minmax(0,1.1fr)_minmax(18rem,1fr)] lg:gap-5">
                   <div className="min-w-0">
-                    <p className="break-words font-medium">
-                      {line.description || line.supplierProductCode || "Item " + line.rowNumber}
-                    </p>
+                    {model && !skip && !charge ? (
+                      <div className="grid gap-2 sm:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
+                        {(["name", "brand"] as const).map((key) => (
+                          <Field key={key} label={modelFields[key]}>
+                            <input
+                              className={inputClass}
+                              maxLength={key === "name" ? 120 : 100}
+                              list={key === "brand" ? "bill-brands" : undefined}
+                              value={model[key]}
+                              onChange={(e) =>
+                                changeRow({
+                                  ...(key === "name" && { description: e.target.value }),
+                                  reviewedData: { newModel: { ...model, [key]: e.target.value } },
+                                })
+                              }
+                            />
+                          </Field>
+                        ))}
+                      </div>
+                    ) : scanned && !skip && !charge && !line.variantId ? (
+                      <Field label="Name on bill">
+                        <input
+                          className={inputClass}
+                          maxLength={120}
+                          value={line.description ?? ""}
+                          onChange={(e) => changeRow({ description: e.target.value || null })}
+                        />
+                      </Field>
+                    ) : (
+                      <p className="break-words text-base font-semibold">
+                        {line.description || line.supplierProductCode || tr("Item") + " " + line.rowNumber}
+                      </p>
+                    )}
                     {item && !charge && !skip && (
-                      <p className="text-sm text-gray-600">
+                      <p className="mt-1 text-sm text-gray-600">
                         {item.product.name} · {item.sku}
                       </p>
                     )}
-                    {!skip && !charge && (
-                      <div className="mt-1 flex flex-wrap items-center gap-3">
-                        {line.matchClass === "POSSIBLE" && (
-                          <button className={primaryBtn} onClick={() => changeRow({ matchClass: "EXACT" })}>
-                            {tr("Confirm match")}
-                          </button>
-                        )}
+                  </div>
+
+                  {!skip &&
+                    (charge ? (
+                      <Field label="Charge (₹)">
+                        <input
+                          inputMode="decimal"
+                          className={inputClass}
+                          value={line.unitCost ?? ""}
+                          onChange={(e) => changeRow({ unitCost: e.target.value || null })}
+                        />
+                      </Field>
+                    ) : (
+                      <InvoiceAmounts
+                        compact
+                        current={item?.listPrice}
+                        values={{
+                          quantity: String(line.quantity ?? ""),
+                          unitCost: line.unitCost ?? "",
+                          sellingPrice: line.reviewedData?.sellingPrice ?? "",
+                        }}
+                        change={(patch) =>
+                          changeRow({
+                            ...(patch.quantity !== undefined && {
+                              quantity: patch.quantity ? Number(patch.quantity) : null,
+                            }),
+                            ...(patch.unitCost !== undefined && { unitCost: patch.unitCost || null }),
+                            ...(patch.sellingPrice !== undefined && {
+                              reviewedData: { sellingPrice: patch.sellingPrice || null },
+                            }),
+                          })
+                        }
+                      />
+                    ))}
+                </div>
+                {!skip && !charge && (
+                  <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1">
+                    {line.matchClass === "POSSIBLE" && (
+                      <button className={primaryBtn} onClick={() => changeRow({ matchClass: "EXACT" })}>
+                        {tr("Confirm match")}
+                      </button>
+                    )}
+                    <button
+                      className={
+                        line.variantId || model
+                          ? "min-h-11 text-sm font-semibold text-green-700 underline"
+                          : secondaryBtn + " !px-2"
+                      }
+                      onClick={() => setPicker(line)}
+                    >
+                      {tr(line.variantId || model ? "Change product" : "Choose product")}
+                    </button>
+                    {can("catalogue.manage") &&
+                      !line.variantId &&
+                      (!model ? (
                         <button
-                          className={
-                            line.variantId ? "text-sm font-medium text-green-700 underline" : secondaryBtn
-                          }
-                          onClick={() => setPicker(line)}
+                          className={secondaryBtn + " !px-2"}
+                          onClick={() => {
+                            propose(line);
+                            setExceptions(false);
+                          }}
                         >
-                          {line.variantId || model ? tr("Choose another product") : tr("Choose product")}
+                          <Plus size={16} />
+                          {tr("New model")}
                         </button>
-                        {can("catalogue.manage") && (!model ? (
-                          <button className={secondaryBtn} onClick={() => { propose(line); setExceptions(false); }}>{tr("Use as new model")}</button>
-                        ) : (
-                          <button className="text-sm underline" onClick={() => changeRow({ reviewedData: { newModel: null } })}>Undo new model</button>
+                      ) : (
+                        <button
+                          className="min-h-11 text-sm underline"
+                          onClick={() =>
+                            changeRow({ reviewedData: { newModel: null }, description: model.name })
+                          }
+                        >
+                          {tr("Undo new model")}
+                        </button>
+                      ))}
+                  </div>
+                )}
+                {scanned &&
+                  !charge &&
+                  !skip &&
+                  !line.unitCost &&
+                  batch.extractedHeader?.extracted?.checkRates && (
+                    <p className="mt-2 text-sm font-semibold text-amber-900">
+                      {tr("Enter the purchase rate from the bill.")}
+                    </p>
+                  )}
+                {!skip && (
+                  <details className="mt-1 text-sm">
+                    <summary className="cursor-pointer py-2 font-medium text-gray-600">
+                      {tr(model ? "Colour, size and tax" : "More details")}
+                    </summary>
+                    {model && !charge && (
+                      <div className="mt-2 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                        {(["category", "modelCode", "colour", "size"] as const).map((key) => (
+                          <Field key={key} label={modelFields[key]}>
+                            <input
+                              className={inputClass}
+                              maxLength={key === "category" ? 100 : 60}
+                              list={key === "category" ? "bill-categories" : undefined}
+                              value={model[key]}
+                              onChange={(e) =>
+                                changeRow({ reviewedData: { newModel: { ...model, [key]: e.target.value } } })
+                              }
+                            />
+                          </Field>
                         ))}
                       </div>
                     )}
-                  </div>
-                  {!skip && !charge && (
-                    <Field label="Quantity">
-                      <input
-                        type="number"
-                        min="1"
-                        step="1"
-                        inputMode="numeric"
-                        className={inputClass}
-                        value={line.quantity ?? ""}
-                        onChange={(e) =>
-                          changeRow({ quantity: e.target.value ? Number(e.target.value) : null })
-                        }
-                      />
-                    </Field>
-                  )}
-                  {!skip && (
-                    <Field label={charge ? "Charge (₹)" : "Rate (₹)"}>
-                      <input
-                        inputMode="decimal"
-                        className={inputClass}
-                        value={line.unitCost ?? ""}
-                        onChange={(e) => changeRow({ unitCost: e.target.value || null })}
-                      />
-                    </Field>
-                  )}
-                  <button
-                    className="justify-self-start text-sm font-medium text-gray-600 underline"
-                    onClick={() => changeRow({ reviewedData: { ...line.reviewedData, skipped: !skip } })}
-                  >
-                    {skip ? "Restore item" : "Skip row"}
-                  </button>
-                </div>
-                {model && !skip && !charge && (
-                  <div className="my-2 rounded-lg border border-green-200 p-3">
-                    <p className="mb-2 text-sm font-medium">New model · checked for duplicates at count approval</p>
-                    <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                      {(Object.keys(modelFields) as (keyof InvoiceModel)[]).map((key) => (
-                        <Field key={key} label={modelFields[key]}>
-                          <input className={inputClass} maxLength={key === "name" ? 120 : key === "brand" || key === "category" ? 100 : 60}
-                            list={key === "brand" ? "bill-brands" : key === "category" ? "bill-categories" : undefined}
-                            value={model[key]} onChange={(e) => changeRow({ reviewedData: { newModel: { ...model, [key]: e.target.value } } })} />
-                        </Field>
-                      ))}
-                    </div>
-                  </div>
-                )}
-                {!skip && (
-                  <details className="mt-2 text-sm">
-                    <summary>{tr("More details")}</summary>
-                    <p className="mt-2 break-words text-gray-500">{line.rawText}</p>
+                    {line.rawText && (
+                      <details className="mt-2 text-gray-500">
+                        <summary>{tr("Original text")}</summary>
+                        <p className="break-words">{line.rawText}</p>
+                      </details>
+                    )}
+
                     <div className="my-3 grid gap-2 sm:grid-cols-3">
                       {(
                         [
@@ -392,28 +645,30 @@ export default function InvoiceReview({
                           "discountAmount",
                           "lineTotal",
                         ] as const
-                      ).map((k, i) => (
-                        <Field
-                          key={k}
-                          label={
-                            [
-                              "Description",
-                              "Supplier code",
-                              "Subtotal",
-                              "Tax %",
-                              "Tax amount",
-                              "Discount",
-                              "Line total",
-                            ][i]
-                          }
-                        >
-                          <input
-                            className={inputClass}
-                            value={line[k] ?? ""}
-                            onChange={(e) => changeRow({ [k]: e.target.value || null })}
-                          />
-                        </Field>
-                      ))}
+                      ).map((k, i) =>
+                        k === "description" && (model || (scanned && !line.variantId && !charge)) ? null : (
+                          <Field
+                            key={k}
+                            label={
+                              [
+                                "Description",
+                                "Supplier code",
+                                "Subtotal",
+                                "Tax %",
+                                "Tax amount",
+                                "Discount",
+                                "Line total",
+                              ][i]
+                            }
+                          >
+                            <input
+                              className={inputClass}
+                              value={line[k] ?? ""}
+                              onChange={(e) => changeRow({ [k]: e.target.value || null })}
+                            />
+                          </Field>
+                        ),
+                      )}
                     </div>
                     <label className="flex items-center gap-2">
                       <input
@@ -451,18 +706,31 @@ export default function InvoiceReview({
       </Card>
       <Card>
         <h2 className="mb-3 text-lg font-semibold">{tr("3. Send for counting")}</h2>
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          {(["invoiceTotal", "subtotal", "taxTotal", "discountTotal"] as const).map((key, i) => (
-            <Field key={key} label={["Invoice total (₹)", "Taxable value (₹)", "Tax (₹)", "Discount (₹)"][i]}>
-              <input
-                className={inputClass}
-                inputMode="decimal"
-                value={batch[key] ?? ""}
-                onChange={(e) => update({ [key]: e.target.value || null })}
-              />
-            </Field>
-          ))}
-        </div>
+        <details open={!!billWarning(batch)}>
+          <summary>
+            {tr("Bill total and tax")} {batch.invoiceTotal && " · ₹" + batch.invoiceTotal}
+          </summary>
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            {(["invoiceTotal", "subtotal", "taxTotal", "discountTotal"] as const).map((key, i) => (
+              <Field
+                key={key}
+                label={["Invoice total (₹)", "Taxable value (₹)", "Tax (₹)", "Discount (₹)"][i]}
+              >
+                <input
+                  className={inputClass}
+                  inputMode="decimal"
+                  value={batch[key] ?? ""}
+                  onChange={(e) => update({ [key]: e.target.value || null })}
+                />
+              </Field>
+            ))}
+          </div>
+        </details>
+        {priced > 0 && (
+          <p className="mt-3 text-green-800">
+            {tr("Selling prices entered")} · {priced}
+          </p>
+        )}
         {billWarning(batch) && (
           <p role="alert" className="mt-3 rounded-lg bg-amber-50 p-3 text-amber-950">
             {billWarning(batch)}
@@ -474,8 +742,8 @@ export default function InvoiceReview({
           </p>
         ) : (
           <label className="mt-4 flex items-center gap-3 font-medium">
-            <input type="checkbox" checked={verified} onChange={(e) => setVerified(e.target.checked)} />I
-            checked the items, quantities and totals against the original bill.
+            <input type="checkbox" checked={verified} onChange={(e) => setVerified(e.target.checked)} />
+            {tr("I checked the items, quantities and prices.")}
           </label>
         )}
         <p className="my-3 text-sm text-gray-600">
@@ -507,7 +775,11 @@ export default function InvoiceReview({
                   variantId: id,
                   reviewedData: { newModel: null },
                   matchClass: "EXACT",
-                  variant: { product: { name: option.product }, sku: option.sku },
+                  variant: {
+                    product: { name: option.product },
+                    sku: option.sku,
+                    listPrice: option.listPrice,
+                  },
                 });
                 setPicker(null);
               }
@@ -516,11 +788,16 @@ export default function InvoiceReview({
         )}
         <div className="mt-4 flex items-center justify-between">
           {can("catalogue.manage") && (
-            <button className="text-green-700 underline" onClick={() => {
-              if (picker) propose(picker);
-              setPicker(null);
-              setExceptions(false);
-            }}>{tr("Use as new model")}</button>
+            <button
+              className="text-green-700 underline"
+              onClick={() => {
+                if (picker) propose(picker);
+                setPicker(null);
+                setExceptions(false);
+              }}
+            >
+              {tr("Use as new model")}
+            </button>
           )}
           <button className={secondaryBtn} onClick={() => setPicker(null)}>
             {tr("Close")}
@@ -531,11 +808,11 @@ export default function InvoiceReview({
   );
 }
 
+const paise = (value: string | null) =>
+  value && /^\d{1,10}(\.\d\d?)?$/.test(value)
+    ? BigInt(value.split(".")[0]) * 100n + BigInt((value.split(".")[1] ?? "").padEnd(2, "0"))
+    : null;
 function billWarning(batch: InvoiceImport) {
-  const paise = (value: string | null) =>
-    value && /^\d{1,10}(\.\d\d?)?$/.test(value)
-      ? BigInt(value.split(".")[0]) * 100n + BigInt((value.split(".")[1] ?? "").padEnd(2, "0"))
-      : null;
   const total = paise(batch.invoiceTotal),
     subtotal = paise(batch.subtotal),
     tax = paise(batch.taxTotal);
@@ -544,8 +821,17 @@ function billWarning(batch: InvoiceImport) {
     if (diff > 100n || diff < -100n)
       return "The taxable value plus tax differs from the bill total. Check charges and rounding.";
   }
+  return rowWarning(batch);
+}
+function rowWarning(batch: InvoiceImport) {
   for (const line of batch.lines) {
-    if (line.reviewedData?.skipped || !line.quantity || !Number.isInteger(line.quantity)) continue;
+    if (
+      line.lineType !== "STOCK" ||
+      line.reviewedData?.skipped ||
+      !line.quantity ||
+      !Number.isInteger(line.quantity)
+    )
+      continue;
     const amount = paise(line.lineSubtotal),
       price = paise(line.unitCost);
     if (amount !== null && price !== null) {

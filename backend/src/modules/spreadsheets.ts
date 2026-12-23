@@ -34,25 +34,66 @@ export function whole(value: string) {
   return /^\d+(?:\.0+)?$/.test(value) && n <= 2147483647 ? n : null;
 }
 
-export async function readQuantities(file?: Express.Multer.File) {
+export async function readQuantities(file?: Express.Multer.File, purpose: "stock" | "invoice" = "stock") {
   assertSheet(file);
   const rows = await parseCatalogueFile(file.originalname, file.buffer);
   if (!rows.length || rows.length > 20000) throw new AppError("Provide 1 to 20,000 rows");
   const seen = new Set<string>();
-  return rows.map(({ rowNumber, values }) => {
+  const items = rows.flatMap(({ rowNumber, values }) => {
     const data = Object.fromEntries(Object.entries(values).map(([k,v]) => [normal(k), v]));
     const sku = (data.sku ?? "").toUpperCase();
-    const quantity = whole(data.quantity ?? data.qty ?? "");
-    const error = !sku ? "SKU is required" : seen.has(sku) ? "Duplicate SKU" : quantity === null ? "Use a non-negative whole quantity" : null;
-    seen.add(sku);
-    return { rowNumber, sku, quantity, error, data };
+    const entered = data.quantity ?? data.qty;
+    // Blanks in the pre-filled stock sheet mean "not counted". Zero is a real count.
+    if (purpose === "stock" && data["variant id"] && entered === "") return [];
+    const quantity = whole(entered ?? "");
+    if (purpose === "invoice") {
+      data.description ||= data["product name"] || data.product || data["model name"] || data["model code"] || "";
+    }
+    let error: string | null = null;
+    if (!sku && purpose === "stock") error = "SKU is required";
+    else if (!sku && !data.description) error = "Enter a description or SKU";
+    else if (sku && seen.has(sku)) error = "Duplicate SKU";
+    else if (quantity === null) error = "Use a non-negative whole quantity";
+    if (sku) seen.add(sku);
+    return [{ rowNumber, sku, quantity, error, data }];
   });
+  if (!items.length) throw new AppError("Fill in at least one quantity");
+  return items;
+}
+
+// Keep SKU cells as text, including codes with leading zeros. Quantities start blank.
+export async function stockSheet(db: Prisma.TransactionClient) {
+  const book = XLSX.utils.book_new();
+  const sheet = XLSX.utils.aoa_to_sheet([["SKU","Quantity","Product","Brand","Model Code","Colour","Colour Code","Size","Variant ID"]]);
+  sheet["!cols"] = [22,14,36,24,20,20,16,22,12].map(wch => ({wch}));
+  let after = 0;
+  let count = 0;
+  for (;;) {
+    const page = await db.productVariant.findMany({
+      where: { id: { gt: after }, isActive: true, product: { isActive: true } },
+      select: { id:true, sku:true, colour:true, colourCode:true, size:true,
+        product:{select:{name:true, modelCode:true, brand:{select:{name:true}}}} },
+      orderBy: {id:"asc"}, take:500,
+    });
+    count += page.length;
+    if (count > 20000) throw new AppError("Use a filtered stock list for more than 20,000 variants.");
+    XLSX.utils.sheet_add_aoa(sheet, page.map(v => [
+      v.sku, "", v.product.name, v.product.brand.name, v.product.modelCode ?? "",
+      v.colour ?? "", v.colourCode ?? "", v.size ?? "", v.id,
+    ]), {origin:-1});
+    if (page.length < 500) break;
+    after = page[page.length - 1]!.id;
+  }
+  sheet["!autofilter"] = {ref: sheet["!ref"]!};
+  XLSX.utils.book_append_sheet(book, sheet, "Stock");
+  return XLSX.write(book, {type:"buffer", bookType:"xlsx", compression:true}) as Buffer;
 }
 
 // Match only the identifiers present in the sheet, including case-ambiguous
 // results. Callers still check active products and reject ambiguous SKUs.
 export async function sheetVariantIds(db: Prisma.TransactionClient, rows: { sku: string }[]) {
   const keys = [...new Set(rows.map(row => normal(row.sku)).filter(Boolean))];
+  if (!keys.length) return [];
   if (!keys.length) return [];
   const matches = await db.$queryRaw<{ id: number }[]>`
     SELECT id FROM product_variants WHERE lower(trim(sku)) = ANY(${keys}::text[])`;

@@ -40,7 +40,7 @@ function read(row: TabularRow) {
   }
   return fields;
 }
-type Variant = { sku?: string; size?: string; colour?: string; colourCode?: string; listPrice?: string };
+type Variant = { sku?: string; size?: string; colour?: string; colourCode?: string; swatchHex?: string; listPrice?: string };
 export type Proposal = {
   name: string;
   brand: string;

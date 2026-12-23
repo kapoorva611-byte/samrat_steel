@@ -40,6 +40,7 @@ export type Variant = {
   dimensions: Dimensions | null;
   specifications: Spec[] | null;
   listPrice: string | null;
+  cost?: { purchasePrice: string } | null;
   reorderLevel: number;
   isActive: boolean;
 };

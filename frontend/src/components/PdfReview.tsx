@@ -1,5 +1,6 @@
+import { PhotoColours } from "./PhotoColours";
 import { useText } from "../language";
-import { useState, type PointerEvent } from "react";
+import { useState, type ReactNode, type PointerEvent } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, apiUpload } from "../api";
@@ -7,7 +8,7 @@ import { useBrands, useCategories } from "../hooks";
 import type { Product, ProductList, Spec } from "../types";
 import { Card, ErrorText, Field, inputClass, primaryBtn, secondaryBtn } from "./ui";
 
-type Option = { sku?: string; colour?: string; colourCode?: string; size?: string };
+type Option = { swatchHex?: string; sku?: string; colour?: string; colourCode?: string; size?: string };
 type Model = {
   name: string;
   brand: string;
@@ -162,9 +163,10 @@ export function PdfUpload({ select }: { select: (id: number) => void }) {
 }
 
 type Refresh = { refresh: () => void };
-function EditModel({ batch, row, close, refresh }: { batch: number; row: Row; close: () => void } & Refresh) {
+function EditModel({ batch, row, close, refresh, photos }: { photos: string[]; batch: number; row: Row; close: () => void } & Refresh) {
   const tr = useText();
   const [model, set] = useState(dataOf(row));
+  const [picker, pick] = useState<number | null>(null);
   const [overwrite, choose] = useState(row.matchInfo.overwrite);
   const update = useMutation({
     mutationFn: (verify: boolean) =>
@@ -248,14 +250,26 @@ function EditModel({ batch, row, close, refresh }: { batch: number; row: Row; cl
               }
             />
           ))}
+          {!row.matchInfo.productId && !!photos.length && <>
+            <button type="button" className={secondaryBtn + " col-span-2"} onClick={() => pick(picker === i ? null : i)}>
+              {v.swatchHex && <span className="inline-block h-6 w-6 rounded border" style={{ backgroundColor: v.swatchHex }}/>}
+              {tr("Choose colour from photo")}
+            </button>
+            {picker === i && <div className="col-span-2">
+              <PhotoColours photos={photos} selected={v.swatchHex} choose={hex => set({
+                ...model, variants: model.variants.map((item, j) => j === i ? { ...item, swatchHex: hex || undefined } : item),
+              })}/>
+            </div>}
+          </>}
           <button
             className="text-red-700"
-            onClick={() =>
+            onClick={() => {
+              pick(null);
               set({
                 ...model,
                 variants: model.variants.length > 1 ? model.variants.filter((_, j) => i !== j) : [{}],
-              })
-            }
+              });
+            }}
           >
             {model.variants.length > 1 ? tr("Remove") : tr("Clear")}
           </button>
@@ -609,6 +623,23 @@ function Palette({ batch, images, refresh }: { batch: number; images: Image[] } 
   );
 }
 
+function eligible(row: Row) {
+  return row.status === "PENDING" && !row.error && !row.matchInfo.overwrite?.length &&
+    !Object.keys(row.matchInfo.changes ?? {}).length && !row.matchInfo.warning?.startsWith("Repeated model");
+}
+
+async function verifyRows(batch: number, rows: Row[]) {
+  let verified = 0;
+  // Keep each request below Express's JSON size limit even for large catalogues.
+  for (let start = 0; start < rows.length; start += 500) {
+    const result = await api<{ verified: number }>(pdf + "/" + batch + "/verify-all", {
+      method: "POST", body: { rows: rows.slice(start, start + 500).map(({ id, reviewedAt }) => ({ id, reviewedAt })) },
+    });
+    verified += result.verified;
+  }
+  return { verified, skipped: rows.length - verified };
+}
+
 function ModelCard({
   batch,
   row,
@@ -621,6 +652,10 @@ function ModelCard({
   const info = row.matchInfo,
     p = dataOf(row),
     done = row.status === "IMPORTED";
+  const check = useMutation({
+    mutationFn: () => verifyRows(batch.id, [row]),
+    onSuccess: result => { if (result.skipped) toggle(true); refresh(); },
+  });
   const skip = useMutation({
     mutationFn: () =>
       api(root + "/" + batch.id + "/rows/" + row.id, { method: "PATCH", body: { decision: "REJECT" } }),
@@ -637,13 +672,8 @@ function ModelCard({
     <article className="min-w-0 space-y-3 rounded-xl border border-stone-200 bg-white p-4 text-sm">
       <div className="flex items-center justify-between">
         <b className={row.status === "APPROVED" || done ? "text-green-800" : "text-amber-800"}>
-          {done
-            ? "Imported"
-            : row.status === "APPROVED"
-              ? "Ready"
-              : row.status === "REJECTED"
-                ? "Skipped"
-                : "Check model"}
+          {tr(done ? "Added" : row.status === "APPROVED" ? "Ready to add" :
+            row.status === "REJECTED" ? "Skipped" : "Needs checking")}
         </b>
         <a
           className="text-green-800 underline"
@@ -677,7 +707,6 @@ function ModelCard({
           {info.productId ? tr("Existing model") : tr("New model")} · {info.newVariants} new options
         </p>
       </div>
-      {p.description && <p>{p.description}</p>}
       <div className="flex flex-wrap gap-2">
         {p.variants.map((v, i) => {
           const sample = images.find(
@@ -691,39 +720,47 @@ function ModelCard({
               {sample && (
                 <img loading="lazy" className="h-8" alt="Colour sample" src={thumb(batch.id, sample)} />
               )}
+              {!sample && v.swatchHex && <span className="h-7 w-7 rounded border border-dashed" title={tr("Approximate swatch")} style={{backgroundColor:v.swatchHex}}/>}
               {[v.colour, v.colourCode, v.size, v.sku].filter(Boolean).join(" · ") || "Standard"}
             </div>
           );
         })}
       </div>
-      {p.specifications.map((s, i) => (
+      {(p.description || !!p.specifications.length) && <details>
+        <summary className="cursor-pointer py-2">{tr("Product details")}</summary>
+        {p.description && <p>{p.description}</p>}
+        {p.specifications.map((s, i) => (
         <p key={i} className="text-gray-600">
           {s.label === "Details" ? "" : s.label + " "}
           {s.value}
         </p>
       ))}
-      {!done && info.warning && <p className="text-amber-800">{info.warning}</p>}
+      </details>}
+      {!done && (row.error || info.warning) && <p className="text-amber-800">{tr(row.error || info.warning)}</p>}
       {!done && (
         <div className="flex flex-wrap gap-4">
-          <button className={secondaryBtn} onClick={() => toggle(!edit)}>
-            Edit &amp; check
+          {!edit && eligible(row) && <button className={primaryBtn} disabled={check.isPending || skip.isPending}
+            onClick={() => check.mutate()}>{tr("Looks correct")}</button>}
+          <button className={secondaryBtn} disabled={check.isPending || skip.isPending} onClick={() => toggle(!edit)}>
+            {tr(edit ? "Close" : row.status === "REJECTED" ? "Review again" : "Edit details")}
           </button>
-          {row.status !== "REJECTED" && (
-            <button disabled={skip.isPending} className="text-red-700" onClick={() => skip.mutate()}>
+          {!edit && row.status !== "REJECTED" && (
+            <button disabled={check.isPending || skip.isPending} className="min-h-11 text-red-700" onClick={() => skip.mutate()}>
               {tr("Skip model")}
             </button>
           )}
         </div>
       )}
-      <ErrorText error={skip.error} />
-      {edit && <EditModel batch={batch.id} row={row} close={() => toggle(false)} refresh={refresh} />}
-      {row.status !== "REJECTED" && <Crop batch={batch} row={row} refresh={refresh} />}
+      <ErrorText error={skip.error ?? check.error} />
+      {check.data?.skipped && edit ? <p>{tr("Check this product individually.")}</p> : null}
+      {edit && <EditModel photos={photos.map(img => thumb(batch.id, img) + "&size=medium")} batch={batch.id} row={row} close={() => toggle(false)} refresh={refresh} />}
+      {(done || edit) && <Crop batch={batch} row={row} refresh={refresh} />}
       {done && row.resultProductId && (
         <Link className="block text-green-800 underline" to={"/products/" + row.resultProductId + "/edit"}>
           Open product or upload photos
         </Link>
       )}
-      {!!pending.length && (
+      {done && !!pending.length && (
         <button className="font-medium text-green-800" onClick={() => review(!media)}>
           {media ? "Hide images" : tr("Review images")} ({pending.length})
         </button>
@@ -736,20 +773,28 @@ function ModelCard({
   );
 }
 
-export default function PdfReview({ batch, refresh }: { batch: PdfBatch } & Refresh) {
+export default function PdfReview({ batch, refresh, media }: { media: ReactNode; batch: PdfBatch } & Refresh) {
   const tr = useText();
   const client = useQueryClient();
-  const [tab, filter] = useState("All"),
+  const [selection, filter] = useState(""),
     [page, turn] = useState(0);
   const p = batch.pdfProgress;
   const complete = p.state === "READY";
   const rows = batch.rows;
   const pending = rows.filter((r) => r.status === "PENDING" || r.status === "ERROR");
-  const candidates = pending.filter((row) => !row.error && row.status === "PENDING" &&
-    !row.matchInfo.overwrite?.length && !Object.keys(row.matchInfo.changes ?? {}).length &&
-    !row.matchInfo.warning?.startsWith("Repeated model"));
+  const candidates = pending.filter(eligible);
   const ready = rows.filter((r) => r.status === "APPROVED");
-  const matched = complete ? rows.filter((r) => r.matchInfo.productId).length : (p.matched ?? 0);
+  const added = rows.filter(r => r.status === "IMPORTED");
+  const skipped = rows.filter(r => r.status === "REJECTED");
+  const groups = [
+    { name: "Needs checking", rows: pending },
+    { name: "Ready to add", rows: ready },
+    { name: "Added", rows: added },
+    { name: "Skipped", rows: skipped },
+  ];
+  const active = groups.find(g => g.name === selection && g.rows.length) ?? groups.find(g => g.rows.length);
+  const tab = active?.name;
+  const items = active?.rows ?? [];
   const modelCount = complete ? rows.length : (p.models ?? 0);
   const byRow = new Map<string, Image[]>();
   for (const img of batch.images) {
@@ -772,10 +817,9 @@ export default function PdfReview({ batch, refresh }: { batch: PdfBatch } & Refr
       void client.invalidateQueries({ queryKey: [key] });
   };
   const verify = useMutation({
-    mutationFn: () => api<{ verified: number; skipped: number }>(pdf + "/" + batch.id + "/verify-all", {
-      method: "POST", body: { rows: candidates.map(({ id, reviewedAt }) => ({ id, reviewedAt })) },
-    }),
-    onSuccess: () => { refresh(); filter("Ready"); turn(0); },
+    mutationFn: () => verifyRows(batch.id, candidates),
+    onSuccess: result => { filter(result.verified ? "Ready to add" : "Needs checking"); turn(0); },
+    onSettled: refresh,
   });
   const approve = useMutation({
     mutationFn: () =>
@@ -783,20 +827,12 @@ export default function PdfReview({ batch, refresh }: { batch: PdfBatch } & Refr
         method: "POST",
         body: { approveAll: true },
       }),
-    onSuccess: refreshAll,
+    onSuccess: () => { refreshAll(); filter("Added"); turn(0); },
   });
   const retry = useMutation({
     mutationFn: () => api(pdf + "/" + batch.id + "/retry", { method: "POST" }),
     onSuccess: refresh,
   });
-  const items =
-    tab === "Check"
-      ? pending
-      : tab === "Ready"
-        ? ready
-        : tab === "Imported"
-          ? rows.filter((r) => r.status === "IMPORTED")
-          : rows;
   const pages = Math.max(1, Math.ceil(items.length / 12)),
     current = Math.min(pages - 1, page);
   const unassigned = batch.images.filter(
@@ -820,22 +856,8 @@ export default function PdfReview({ batch, refresh }: { batch: PdfBatch } & Refr
                 : tr("Review")}{" "}
           · {p.done.length} of {p.total || "…"} pages
         </p>
-        <progress className="my-3 w-full accent-green-800" value={p.done.length} max={p.total || 1} />
-        <div className="mb-4 grid grid-cols-3 gap-3 text-sm">
-          {[
-            [modelCount, "Models"],
-            [p.photos, "Photos"],
-            [p.colours, "Swatches"],
-            [matched, "Matched"],
-            [modelCount - matched, "New candidates"],
-            [complete ? pending.length : (p.pending ?? 0), "Check"],
-          ].map(([value, label]) => (
-            <div key={label} className="rounded-lg bg-stone-50 p-3">
-              <b className="block text-xl">{value}</b>
-              {label}
-            </div>
-          ))}
-        </div>
+        {!complete && <progress className="my-3 w-full accent-green-800" value={p.done.length} max={p.total || 1} />}
+        <p className="my-2 text-sm text-gray-600">{modelCount} {tr("Models")} · {p.photos} {tr("Photos")} · {p.colours} {tr("Swatches")}</p>
         {batch.uploadError && <p className="text-red-700">{batch.uploadError}</p>}
         {!!p.empty.length && (
           <p className="mb-2 text-sm">
@@ -862,29 +884,39 @@ export default function PdfReview({ batch, refresh }: { batch: PdfBatch } & Refr
         <ErrorText error={approve.error ?? retry.error ?? verify.error} />
         {complete && (
           <>
-            <p className="mb-3 text-sm text-stone-600">
-              Check suggestions below. Photos and colour samples need separate approval. Unverified models
-              stay in your draft.
-            </p>
-            {candidates.length > 0 && <button className={secondaryBtn + " mb-2 mr-2"}
-              disabled={verify.isPending || approve.isPending} onClick={() => {
-                if (window.confirm("Have you reviewed all " + candidates.length + " suggested models across all pages? Duplicates and conflicting edits stay for individual review."))
-                  verify.mutate();
-              }}>{verify.isPending ? "Verifying…" : "Verify all eligible models (" + candidates.length + ")"}</button>}
-            {verify.data && <p role="status" className="mb-2 text-sm">{verify.data.verified} verified · {verify.data.skipped} need individual review</p>}
-            <button
-              className={primaryBtn}
-              disabled={!ready.length || approve.isPending || verify.isPending}
-              onClick={() => {
-                if (window.confirm("Import " + ready.length + " verified models? Stock will not change."))
-                  approve.mutate();
-              }}
-            >
-              {approve.isPending ? tr("Saving…") : "Approve all verified products (" + ready.length + ")"}
-            </button>
+            <h2 className="mt-4 text-lg font-semibold">{tr("1. Check products")}</h2>
+            <p className="mb-3 text-gray-600">{tr("Unchecked products stay here as drafts. Adding a product leaves stock unchanged.")}</p>
+            <div className="flex flex-wrap gap-2">
+              {groups.map(g => (
+                <button key={g.name} aria-pressed={tab === g.name}
+                  className={tab === g.name ? primaryBtn : secondaryBtn} disabled={!g.rows.length}
+                  onClick={() => { filter(g.name); turn(0); }}>
+                  {tr(g.name)} ({g.rows.length})
+                </button>
+              ))}
+            </div>
+            {tab === "Needs checking" && candidates.length > 0 &&
+              <button className={secondaryBtn + " mt-3"} disabled={verify.isPending || approve.isPending}
+                onClick={() => {
+                  if (window.confirm(tr("Have you checked these products across all pages? Conflicts stay in review.") + " (" + candidates.length + ")"))
+                    verify.mutate();
+                }}>
+                {tr(verify.isPending ? "Saving…" : "Verify all eligible products")} ({candidates.length})
+              </button>}
+            {verify.data && !approve.isSuccess && <p role="status" className="my-2 text-sm">
+              {verify.data.verified} {tr("verified")} · {verify.data.skipped} {tr("to review")}
+            </p>}
+            {tab === "Ready to add" &&
+              <button className={primaryBtn + " mt-3"} disabled={approve.isPending || verify.isPending}
+                onClick={() => {
+                  if (window.confirm(tr("Add all ready products to the catalogue? Stock will stay the same.") + " (" + ready.length + ")"))
+                    approve.mutate();
+                }}>
+                {approve.isPending ? tr("Saving…") : tr("Add to catalogue")} ({ready.length})
+              </button>}
             {approve.data && (
               <p role="status" className="mt-2 text-green-800">
-                {approve.data.imported} models imported. Review images below.
+                {approve.data.imported} {tr("products added. Check photos and colours separately.")}
               </p>
             )}
           </>
@@ -892,11 +924,15 @@ export default function PdfReview({ batch, refresh }: { batch: PdfBatch } & Refr
       </Card>
       {complete && (
         <>
+          {(tab === "Added" || !rows.length || batch.images.some(i => i.extractionMetadata.kind === "library")) && <>
+            <h2 className="text-lg font-semibold">{tr("2. Photos and colours")}</h2>
+            {tab === "Added" && media}
           <Palette
             batch={batch.id}
             images={batch.images.filter((img) => img.extractionMetadata.kind === "library")}
             refresh={refreshAll}
           />
+          </>}
           {!!unassigned.length && (
             <details>
               <summary>Unassigned photos ({unassigned.length})</summary>
@@ -905,20 +941,6 @@ export default function PdfReview({ batch, refresh }: { batch: PdfBatch } & Refr
               ))}
             </details>
           )}
-          <div className="flex flex-wrap gap-2">
-            {["All", "Check", "Ready", "Imported"].map((t) => (
-              <button
-                key={t}
-                className={tab === t ? primaryBtn : secondaryBtn}
-                onClick={() => {
-                  filter(t);
-                  turn(0);
-                }}
-              >
-                {t === "Check" ? "Review uncertain (" + pending.length + ")" : t}
-              </button>
-            ))}
-          </div>
           <div className="grid items-start gap-4 xl:grid-cols-2">
             {items.slice(current * 12, current * 12 + 12).map((row) => (
               <ModelCard

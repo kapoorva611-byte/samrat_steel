@@ -1,8 +1,9 @@
+import { skuGenerator } from "./sku.js";
 import { Router } from "express";
 import { prisma } from "../../db.js";
 import { Prisma } from "../../generated/prisma/client.js";
 import { AppError } from "../../errors.js";
-import { requirePermission } from "../../middleware/auth.js";
+import { canSetPrices, requirePermission } from "../../middleware/auth.js";
 import { validateBody } from "../../middleware/validate.js";
 import { visibleGodownIds } from "../inventory/godownAccess.js";
 import { removeImage } from "../../storage/imageStorage.js";
@@ -13,7 +14,10 @@ import {
   type VariantInput,
 } from "./product.schemas.js";
 
+import { discoveryRouter, productIds } from "./discovery.routes.js";
+
 export const productsRouter = Router();
+productsRouter.use(discoveryRouter);
 
 const imageRefs = {
   where: { approvalStatus: "APPROVED" as const },
@@ -50,18 +54,20 @@ export function assertDistinctOptions(
   }
 }
 
-async function assertSkusFree(incoming: VariantInput[]) {
+async function assertSkusFree(tx: Prisma.TransactionClient, incoming: VariantInput[]) {
   const skus = incoming.map((v) => v.sku).filter((s): s is string => Boolean(s));
   if (new Set(skus).size !== skus.length) throw new AppError("The same SKU is used twice in this request");
   if (skus.length === 0) return;
-  const taken = await prisma.productVariant.findFirst({
+  const taken = await tx.productVariant.findFirst({
     where: { OR: skus.map((sku) => ({ sku: { equals: sku, mode: "insensitive" } })) },
     select: { sku: true },
   });
   if (taken) throw new AppError(`SKU ${taken.sku} is already used`, 409);
 }
 
-function assertCanEnterCosts(permissions: string[], incoming: VariantInput[]) {
+function assertCanEnterCosts(user: NonNullable<Express.Request["user"]>, incoming: VariantInput[]) {
+  const { permissions } = user;
+  if (!canSetPrices(user) && incoming.some(v => v.listPrice !== undefined || v.purchasePrice !== undefined)) throw new AppError("Only Admin can set prices", 403);
   if (incoming.some((v) => v.purchasePrice !== undefined) && !permissions.includes("costs.view")) {
     throw new AppError("You are not allowed to enter purchase prices", 403);
   }
@@ -192,7 +198,8 @@ productsRouter.get("/", requirePermission("catalogue.view"), async (req, res) =>
   const page = requestedPage ?? 1;
   const pageSize = Math.min(100, requestedPageSize ?? 20);
 
-  const contains = { contains: search, mode: "insensitive" as const };
+  const terms = search.split(/\s+/);
+  if (terms.length > 8 || search.length > 150) throw new AppError("Enter a shorter search");
   const availability = String(req.query.availability ?? "");
   if (!["", "stock", "out", "uncounted", "order", "discontinued"].includes(availability))
     throw new AppError("Unknown availability");
@@ -234,21 +241,20 @@ productsRouter.get("/", requirePermission("catalogue.view"), async (req, res) =>
     ...(availability === "discontinued" && { manufacturerAvailability: "DISCONTINUED" }),
   };
   const where: Prisma.ProductWhereInput = {
+    ...(req.query.ids !== undefined && { id: { in: productIds(req.query.ids) } }),
     ...(req.query.includeInactive !== "true" && { isActive: true }),
     ...(brandId !== undefined ? { brandId } : {}),
     ...(categoryId !== undefined ? { categoryId } : {}),
     ...(modelCode && { modelCode: { contains: modelCode, mode: "insensitive" as const } }),
     ...((colour || availability) && { variants: { some: option } }),
-    ...(search && {
-      OR: [
-        { name: contains },
-        { modelCode: contains },
-        { series: contains },
-        { brand: { name: contains } },
-        { category: { name: contains } },
+    ...(search && { AND: terms.map(term => {
+      const contains = { contains: term, mode: "insensitive" as const };
+      return { OR: [
+        { name: contains }, { modelCode: contains }, { series: contains },
+        { brand: { name: contains } }, { category: { name: contains } },
         { variants: { some: { OR: [{ sku: contains }, { colourCode: contains }, { colour: contains }] } } },
-      ],
-    }),
+      ] };
+    }) }),
   };
 
   const [items, total] = await Promise.all([
@@ -316,7 +322,7 @@ productsRouter.get("/:id", requirePermission("catalogue.view"), async (req, res)
   const id = parseId(req.params.id);
   const product = await prisma.product.findUnique({
     where: { id },
-    include: { brand: true, category: true, variants: { orderBy: { id: "asc" } }, images: imageRefs },
+    include: { brand: true, category: true, variants: { orderBy: { id: "asc" }, ...(canSetPrices(req.user!) && req.user!.permissions.includes("costs.view") && {include:{cost:{select:{purchasePrice:true}}}}) }, images: imageRefs },
   });
   if (!product) throw new AppError("Product not found", 404);
   res.json(product);
@@ -339,12 +345,13 @@ productsRouter.post(
       variants,
     } = req.body as ReturnType<typeof createProductSchema.parse>;
 
-    assertCanEnterCosts(req.user!.permissions, variants);
+    assertCanEnterCosts(req.user!, variants);
     assertDistinctOptions(variants);
-    await assertSkusFree(variants);
     const created = await prisma.$transaction(async (tx) => {
       // Match the import lock so an invoice approval cannot create this model between check and save.
       await tx.$executeRaw`LOCK TABLE products, product_variants IN SHARE ROW EXCLUSIVE MODE`;
+      await assertSkusFree(tx, variants);
+      const generate = await skuGenerator(tx, variants);
       await assertProductIsNew(brandId, categoryId, name, modelCode, undefined, tx);
       const product = await tx.product.create({
         data: {
@@ -360,7 +367,7 @@ productsRouter.post(
       });
       for (let i = 0; i < variants.length; i++) {
         const variant = variants[i]!;
-        await createVariant(tx, product.id, brandId, variant.sku ?? `SS-${product.id}-${i + 1}`, variant);
+        await createVariant(tx, product.id, brandId, variant.sku ?? generate(product.id, i + 1), variant);
       }
       return tx.product.findUniqueOrThrow({
         where: { id: product.id },
@@ -379,14 +386,15 @@ productsRouter.post(
   async (req, res) => {
     const productId = parseId(req.params.id);
     const { variants } = req.body as ReturnType<typeof addVariantsSchema.parse>;
-    assertCanEnterCosts(req.user!.permissions, variants);
+    assertCanEnterCosts(req.user!, variants);
 
-    await assertSkusFree(variants);
     await prisma.$transaction(async (tx) => {
       await tx.$executeRaw`LOCK TABLE product_variants IN SHARE ROW EXCLUSIVE MODE`;
       const product = await tx.product.findUnique({ where: { id: productId }, include: { variants: true } });
       if (!product) throw new AppError("Product not found", 404);
       assertDistinctOptions(variants, product.variants);
+      await assertSkusFree(tx, variants);
+      const generate = await skuGenerator(tx, [...product.variants, ...variants]);
       const start = product.variants.length;
       for (let i = 0; i < variants.length; i++) {
         const variant = variants[i]!;
@@ -394,7 +402,7 @@ productsRouter.post(
           tx,
           productId,
           product.brandId,
-          variant.sku ?? `SS-${productId}-${start + i + 1}`,
+          variant.sku ?? generate(productId, start + i + 1),
           variant,
         );
       }

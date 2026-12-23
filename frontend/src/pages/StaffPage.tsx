@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api";
 import { useAuth } from "../auth";
 import { formatDate } from "../format";
-import { generatePassword } from "../passwords";
+import { generatePassword, MIN_TEMPORARY_PASSWORD_LENGTH } from "../passwords";
 import type { Role, StaffUser } from "../types";
 import { useGodowns } from "../hooks";
 import Modal from "../components/Modal";
@@ -28,7 +28,7 @@ function ResetPasswordDialog({ user, onClose }: { user: StaffUser; onClose: () =
       <div className="mt-6 flex justify-end"><button onClick={onClose} className={primaryBtn}>{tr("Done")}</button></div>
     </div> : <form onSubmit={submit}>
       <p className="mb-3 text-sm text-gray-600">Set a temporary password. Any session {user.name} has open is locked until they choose a new password.</p>
-      <Field label="Temporary password (10+ characters)"><input required minLength={10} autoComplete="off" value={password} onChange={(e) => setPassword(e.target.value)} className={inputClass}/></Field>
+      <Field label={`${tr("Temporary password")} (${MIN_TEMPORARY_PASSWORD_LENGTH}+ ${tr("characters")})`}><input required minLength={MIN_TEMPORARY_PASSWORD_LENGTH} autoComplete="off" value={password} onChange={(e) => setPassword(e.target.value)} className={inputClass}/></Field>
       <button type="button" onClick={() => setPassword(generatePassword())} className="mt-2 text-sm text-green-700 hover:underline">Generate another</button>
       <ErrorText error={mutation.error}/>
       <div className="mt-6 flex justify-end gap-3"><button type="button" onClick={onClose} className={secondaryBtn}>{tr("Cancel")}</button><button type="submit" disabled={mutation.isPending} className={primaryBtn}>{mutation.isPending ? "Resetting..." : tr("Reset password")}</button></div>
@@ -67,7 +67,7 @@ export default function StaffPage() {
       <form onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
         <Field label="Name"><input required value={name} onChange={(e) => setName(e.target.value)} className={inputClass}/></Field>
         <Field label="Email (their login name)"><input required type="email" value={email} onChange={(e) => setEmail(e.target.value)} className={inputClass}/></Field>
-        <Field label="Temporary password (10+ characters)"><input required minLength={10} type="text" autoComplete="off" value={password} onChange={(e) => setPassword(e.target.value)} className={inputClass}/></Field>
+        <Field label={`${tr("Temporary password")} (${MIN_TEMPORARY_PASSWORD_LENGTH}+ ${tr("characters")})`}><input required minLength={MIN_TEMPORARY_PASSWORD_LENGTH} type="text" autoComplete="off" value={password} onChange={(e) => setPassword(e.target.value)} className={inputClass}/></Field>
         <Field label="Role"><select required value={roleId} onChange={(e) => { const next = roles.data?.find((role) => role.id === Number(e.target.value)); setRoleId(e.target.value); if (!next || next.permissions.includes("stock.manage") || !["stock.transfer", "stock.request", "returns.record"].some((permission) => next.permissions.includes(permission))) setGodownIds([]); }} className={inputClass}><option value="">{tr("Choose a role")}</option>{roles.data?.map((role) => <option key={role.id} value={role.id}>{role.name}</option>)}</select></Field>
         {selectedRole && !selectedRole.permissions.includes("stock.manage") && ["stock.transfer", "stock.request", "returns.record"].some((permission) => selectedRole.permissions.includes(permission)) && <Field label="Assigned stock locations"><select multiple value={godownIds.map(String)} onChange={(e) => setGodownIds(Array.from(e.currentTarget.selectedOptions, (option) => Number(option.value)))} className={`${inputClass} min-h-24`}>{godowns.data?.map((godown) => <option key={godown.id} value={godown.id}>{godown.name} ({godown.type === "SHOWROOM" ? tr("Showroom") : tr("Godown")})</option>)}</select><span className="text-xs text-gray-500">Hold Ctrl or Command to choose more than one.</span></Field>}
         <div className="sm:col-span-2"><button type="submit" disabled={create.isPending} className={primaryBtn}>{create.isPending ? tr("Creating...") : tr("Create account")}</button><p className="mt-2 text-sm text-gray-500">They will be asked to choose their own password the first time they sign in.</p><ErrorText error={create.error}/></div>

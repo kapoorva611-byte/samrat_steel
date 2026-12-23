@@ -1,3 +1,6 @@
+export const MIN_PERSONAL_PASSWORD_LENGTH = 6;
+export const MIN_TEMPORARY_PASSWORD_LENGTH = 10;
+
 const alphabet = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789";
 
 // Exclude look-alike characters so a temporary password is easier to read aloud.

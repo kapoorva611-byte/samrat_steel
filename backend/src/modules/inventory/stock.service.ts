@@ -3,6 +3,7 @@ import { prisma } from "../../db.js";
 import { AppError } from "../../errors.js";
 
 type ReceiveStockInput = {
+  requestId?: string;
   userId: number;
   variantId: number;
   godownId: number;
@@ -21,6 +22,19 @@ export async function receiveStock(input: ReceiveStockInput) {
   }
 
   return prisma.$transaction(async (tx) => {
+    // Serialise retries for the same employee and form submission.
+    if (input.requestId) {
+      await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(${userId}::int, hashtext(${input.requestId}))`;
+      const prior = await tx.stockMovement.findFirst({
+        where: { createdById: userId, referenceType: "MANUAL_RECEIPT", referenceId: input.requestId },
+      });
+      if (prior) {
+        if (prior.variantId !== variantId || prior.godownId !== godownId || prior.quantityChange !== quantity || prior.note !== (note ?? null))
+          throw new AppError("This receipt has already been submitted",409);
+        const level = await tx.stockLevel.findUniqueOrThrow({ where:{ variantId_godownId:{variantId,godownId} } });
+        return { level, movement:prior };
+      }
+    }
     const level = await tx.stockLevel.upsert({
       where: { variantId_godownId: { variantId, godownId } },
       update: { quantity: { increment: quantity } },
@@ -34,6 +48,7 @@ export async function receiveStock(input: ReceiveStockInput) {
         createdById: userId,
         quantityChange: quantity,
         reason: "RECEIPT",
+        ...(input.requestId && { referenceType: "MANUAL_RECEIPT", referenceId: input.requestId }),
         ...(note !== undefined ? { note } : {}),
       },
     });

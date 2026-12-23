@@ -8,8 +8,8 @@ import { resetDb } from "../../tests/helpers.js";
 let brandId: number;
 let categoryId: number;
 
-async function loginWith(permissions: string[]) {
-  const role = await prisma.role.create({ data: { name: "Tester", permissions } });
+async function loginWith(permissions: string[], name="Tester") {
+  const role = await prisma.role.create({ data: { name, permissions } });
   await prisma.user.create({
     data: {
       name: "Tester",
@@ -86,7 +86,7 @@ describe("Quick Add", () => {
     await resetDb();
     brandId = (await prisma.brand.create({ data: { name: "Nilkamal" } })).id;
     categoryId = (await prisma.category.create({ data: { name: "Chairs" } })).id;
-    const owner = await loginWith(["catalogue.manage", "costs.view"]);
+    const owner = await loginWith(["catalogue.manage", "costs.view"], "Admin");
     await owner.post("/api/products").send({ ...body, brandId, categoryId }).expect(201);
     expect(await prisma.variantCost.count()).toBe(1);
   });
@@ -109,4 +109,27 @@ describe("Quick Add", () => {
       .send({ variants: [{ colour: "Brown" }] })
       .expect(400);
   });
+});
+
+it("reserves manual codes first and skips collisions across concurrent additions", async () => {
+  const agent = await loginWith(["catalogue.manage"]);
+  const created = await agent.post("/api/products").send({
+    name:"Bench", brandId, categoryId, variants:[{colour:"Red", sku:"  "}],
+  }).expect(201);
+  const id = created.body.id;
+  const prefix = "SS-"+id+"-";
+  expect(created.body.variants[0].sku).toBe(prefix+"1");
+  await agent.post("/api/products").send({
+    name:"Stool",brandId,categoryId,variants:[{sku:prefix+"2"}],
+  }).expect(201);
+  const url = "/api/products/"+id+"/variants";
+  const batch = await agent.post(url).send({variants:[
+    {colour:"Blue",sku:null}, {colour:"White",sku:"ss-"+id+"-3"},
+  ]}).expect(201);
+  expect(batch.body.variants.map((v:{sku:string})=>v.sku)).toEqual([prefix+"1",prefix+"4",prefix+"3"]);
+  await Promise.all(["Yellow","Green"].map(colour=>agent.post(url).send({variants:[{colour}]}).expect(201)));
+  const codes=await prisma.productVariant.findMany({where:{productId:id},orderBy:{id:"asc"},select:{sku:true}});
+  expect(codes.map(v=>v.sku)).toEqual([1,4,3,5,6].map(n=>prefix+n));
+  await agent.post(url).send({variants:[{colour:"Grey",sku:prefix+"1"}]}).expect(409);
+  expect(await prisma.stockMovement.count()).toBe(0);
 });

@@ -34,7 +34,7 @@ export const editable = settings.extend({
   description: label(2000).optional(),
   specifications: specificationsSchema,
   variants: z
-    .array(variantInputSchema.pick({ colour: true, colourCode: true, sku: true, size: true }))
+    .array(variantInputSchema.pick({ colour: true, colourCode: true, swatchHex: true, sku: true, size: true }))
     .min(1)
     .max(100),
 });

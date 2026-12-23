@@ -1,3 +1,4 @@
+import { skuGenerator } from "./sku.js";
 import { createHash, randomUUID } from "node:crypto";
 import { Router } from "express";
 import multer from "multer";
@@ -5,7 +6,7 @@ import { z } from "zod";
 import { prisma } from "../../db.js";
 import { Prisma } from "../../generated/prisma/client.js";
 import { AppError } from "../../errors.js";
-import { requirePermission } from "../../middleware/auth.js";
+import { canSetPrices, requirePermission } from "../../middleware/auth.js";
 import { validateBody } from "../../middleware/validate.js";
 import { randomUUID as uuid } from "node:crypto";
 import { stagePhotos } from "./catalogueMedia.js";
@@ -139,8 +140,8 @@ catalogueImportsRouter.post(
 );
 
 catalogueImportsRouter.get("/", requirePermission("catalogue.manage"), async (_req, res) => {
-  res.json(
-    await prisma.catalogueImport.findMany({
+  const [batches, remaining] = await Promise.all([
+    prisma.catalogueImport.findMany({
       orderBy: { uploadedAt: "desc" },
       select: {
         id: true,
@@ -154,7 +155,13 @@ catalogueImportsRouter.get("/", requirePermission("catalogue.manage"), async (_r
         _count: { select: { rows: true, images: true } },
       },
     }),
-  );
+    prisma.catalogueImportRow.groupBy({
+      by: ["importId"], where: { status: { in: ["PENDING", "ERROR", "APPROVED"] } },
+      _count: true,
+    }),
+  ]);
+  const counts = new Map(remaining.map(r => [r.importId, r._count]));
+  res.json(batches.map(b => ({ ...b, remaining: counts.get(b.id) ?? 0 })));
 });
 // Private suggestions stay separate from the approved images returned to staff.
 catalogueImportsRouter.get("/pending-photos", requirePermission("catalogue.manage"), async (_req, res) => {
@@ -164,23 +171,33 @@ catalogueImportsRouter.get("/pending-photos", requirePermission("catalogue.manag
       rightsStatus: { not: "REJECTED" },
       proposedProductId: { not: null },
       confidence: { in: ["HIGH", "MEDIUM"] },
-      duplicateOfImageId: null,
+      // Identical printed chips can belong to different models. Reuse their stored bytes.
+      OR: [{ duplicateOfImageId: null }, {
+        proposedVariantId: { not: null }, extractionMetadata: { path: ["kind"], equals: "sample" },
+      }],
       importBatch: { status: { in: ["COMPLETED", "PARTIALLY_IMPORTED"] } },
     },
     select: {
       id: true, importId: true, contentHash: true, sourcePage: true, sourceSheet: true,
       extractionMetadata: true,
       proposedProduct: { select: { id: true, name: true, modelCode: true, brand: { select: { name: true } } } },
-      proposedVariant: { select: { id: true, productId: true, sku: true, colourCode: true } },
+      proposedVariant: { select: { id: true, productId: true, sku: true, colourCode: true,
+        images: { where: { kind: "COLOUR_SAMPLE", approvalStatus: "APPROVED" }, select: { id: true }, take: 1 },
+      } },
     },
     orderBy: [{ importId: "desc" }, { id: "asc" }],
   });
+  const offered = new Set<number>();
   const photos = images.flatMap((image) => {
     const { proposedProduct: product, proposedVariant: variant } = image;
     const meta = image.extractionMetadata as { kind?: string; code?: string; anchor?: { row?: number } };
     // PDF crops have an explicit kind. Workbook photos have a matching row anchor.
     if (!product || (variant && variant.productId !== product.id)) return [];
     const sample = meta?.kind === "sample" && !!variant?.colourCode && normal(variant.colourCode) === normal(meta.code);
+    if (sample && variant) {
+      if (variant.images.length || offered.has(variant.id)) return [];
+      offered.add(variant.id);
+    }
     if (!sample && meta?.kind !== "photo" && !(meta?.kind == null && meta?.anchor?.row)) return [];
     return [{
       id: image.id, importId: image.importId, revision: image.contentHash,
@@ -344,14 +361,17 @@ catalogueImportsRouter.patch(
     if (req.body.reviewedData && JSON.stringify(req.body.reviewedData) !== JSON.stringify(row.extractedData))
       throw new AppError("Correct the spreadsheet and upload again");
     if (row.status === "IMPORTED") throw new AppError("Imported rows cannot be edited", 409);
-    const result = await prisma.catalogueImportRow.update({
-      where: { id: rowId, status: { not: "IMPORTED" } },
-      data: {
-        ...req.body,
-        reviewedById: req.user!.id,
-        reviewedAt: new Date(),
-        status: req.body.decision === "REJECT" ? "REJECTED" : "APPROVED",
-      },
+    const result = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM catalogue_imports WHERE id=${importId} FOR UPDATE`;
+      return tx.catalogueImportRow.update({
+        where: { id: rowId, status: row.status, reviewedAt: row.reviewedAt },
+        data: {
+          ...req.body,
+          reviewedById: req.user!.id,
+          reviewedAt: new Date(),
+          status: req.body.decision === "REJECT" ? "REJECTED" : "APPROVED",
+        },
+      });
     });
     res.json(result);
   },
@@ -434,6 +454,9 @@ catalogueImportsRouter.post("/:id/finalize", requirePermission("catalogue.manage
 
       const links: { id: number; product: number }[] = [];
       const variants: Prisma.ProductVariantCreateManyInput[] = [];
+      const generate = await skuGenerator(tx, plans.flatMap(({ info }) => [
+        ...(info.product?.variants ?? []), ...info.additions,
+      ]));
       for (const { row, data, info, overwrite } of plans) {
         const brandId = info.brandId ?? createdBrands.find((b) => normal(b.name) === normal(data.brand))!.id;
         const categoryId =
@@ -470,10 +493,11 @@ catalogueImportsRouter.post("/:id/finalize", requirePermission("catalogue.manage
           variants.push({
             ...v,
             productId,
-            sku: v.sku ?? "CAT-" + productId + "-" + row.id + "-" + (index + 1),
+            sku: v.sku || generate(productId, (info.product?.variants.length ?? 0) + index + 1),
           }),
         );
       }
+      if (!canSetPrices(req.user!) && variants.some(v => v.listPrice != null)) throw new AppError("Only Admin can set prices", 403);
       const created = await tx.productVariant.createManyAndReturn({ data: variants, select: { id: true } });
       await tx.$executeRaw`UPDATE catalogue_import_rows AS r SET status='IMPORTED',
       decision=CASE WHEN r."matchInfo"->>'productId' IS NULL THEN 'CREATE'::"CatalogueImportDecision" ELSE 'UPDATE'::"CatalogueImportDecision" END,

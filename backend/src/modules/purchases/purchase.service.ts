@@ -28,9 +28,12 @@ export async function createInvoice(input: {
   subtotal?: string; taxTotal?: string; discountTotal?: string; invoiceTotal?: string;
   originalDocumentKey?: string; originalDocumentName?: string; originalDocumentType?: string; extractionData?: unknown;
   sourceImportId?: number;
-  lines: { newModel?: InvoiceModel; lineType?: "STOCK" | "CHARGE"; variantId?: number; description?: string; supplierProductCode?: string; invoiceQuantity: number; unitCost?: string; lineSubtotal?: string; taxRate?: string; taxAmount?: string; discountAmount?: string; lineTotal?: string }[];
+  canPrice?: boolean;
+  lines: { sellingPrice?: string; newModel?: InvoiceModel; lineType?: "STOCK" | "CHARGE"; variantId?: number; description?: string; supplierProductCode?: string; invoiceQuantity: number; unitCost?: string; lineSubtotal?: string; taxRate?: string; taxAmount?: string; discountAmount?: string; lineTotal?: string }[];
 }) {
   const stockLines = input.lines.filter((line) => (line.lineType ?? "STOCK") === "STOCK");
+  const prices = stockLines.filter(line => line.sellingPrice !== undefined);
+  if (prices.length && !input.canPrice) throw new AppError("Catalogue permission is required to change selling prices", 403);
   const stockVariantIds = stockLines.map((line) => line.variantId).filter((id): id is number => id !== undefined);
   if (new Set(stockVariantIds).size !== stockVariantIds.length) {
     throw new AppError("Each variant can appear only once on an invoice");
@@ -55,6 +58,12 @@ export async function createInvoice(input: {
     });
     const duplicate = invoices.find(i=>!i.invoiceDate || !year || yearOf(i.invoiceDate.toISOString())===year);
     if (duplicate) throw new AppError(`This supplier invoice is already recorded as ${duplicate.invoiceNumber} (invoice #${duplicate.id})`, 409);
+    // Explicitly entered prices only. Invoice, catalogue and import decision commit together.
+    for (const item of prices.filter(p => p.variantId).sort((a,b) => a.variantId! - b.variantId!)) {
+      await tx.productVariant.update({
+        where: {id:item.variantId!, isActive:true}, data: {listPrice:item.sellingPrice!},
+      });
+    }
     const invoice = await tx.purchaseInvoice.create({ data: {
       supplierId: input.supplierId, invoiceNumber: input.invoiceNumber.trim(), invoiceNumberNormalized: year ? JSON.stringify([year,normalized]) : normalized,
       ...(input.invoiceDate ? { invoiceDate: new Date(`${input.invoiceDate}T00:00:00.000Z`) } : {}),
@@ -79,7 +88,7 @@ export async function createInvoice(input: {
       for (const p of proposals) {
         const line = invoice.lines.find((l) => l.lineType === "STOCK" && sourceKey(l) === sourceKey(p));
         if (!line || line.variantId !== null) throw new AppError("Check the new model's invoice line.", 409);
-        invoiceModels[line.id] = p.newModel!;
+        invoiceModels[line.id] = { ...p.newModel!, ...(p.sellingPrice && {sellingPrice:p.sellingPrice}) };
       }
       const extractionData = { ...(input.extractionData as object), invoiceModels };
       await tx.purchaseInvoice.update({ where: { id: invoice.id }, data: { extractionData } });
@@ -159,7 +168,7 @@ export async function submitGoodsReceipt(input: {
   }, {timeout:60000});
 }
 
-export async function decideGoodsReceipt(input: { canManageCatalogue?: boolean; links?: { invoiceLineId: number; variantId: number }[]; userId: number; receiptId: number; decision: "APPROVE" | "REJECT" | "RETURN"; rejectionReason?: string }) {
+export async function decideGoodsReceipt(input: { canPrice?: boolean; prices?: { invoiceLineId: number; sellingPrice: string }[]; canManageCatalogue?: boolean; links?: { invoiceLineId: number; variantId: number }[]; userId: number; receiptId: number; decision: "APPROVE" | "REJECT" | "RETURN"; rejectionReason?: string }) {
   return prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT "id" FROM "goods_receipts" WHERE "id" = ${input.receiptId} FOR UPDATE`;
     const receipt = await tx.goodsReceipt.findUnique({
@@ -182,6 +191,11 @@ export async function decideGoodsReceipt(input: { canManageCatalogue?: boolean; 
     if (new Set(links.map((l) => l.invoiceLineId)).size !== links.length ||
         links.some((link) => !missing.some((row) => row.invoiceLineId === link.invoiceLineId)))
       throw new AppError("Only unlinked models on this receipt may be matched.");
+    const prices = new Map(input.prices?.map(p=>[p.invoiceLineId, p.sellingPrice]));
+    if (prices.size && !input.canPrice) throw new AppError("Only Admin can set prices", 403);
+    if (prices.size !== (input.prices?.length ?? 0) || [...prices.keys()].some(id =>
+      !receipt.lines.some(l => l.invoiceLineId === id && l.usableQty > 0)))
+      throw new AppError("Set prices only for usable items in this count.");
     const models = await resolveInvoiceModels(tx, receipt.invoice, missing.map((l) => l.invoiceLine), input.userId, links);
     for (const line of receipt.lines) {
       const accepted = line.usableQty;
@@ -193,6 +207,14 @@ export async function decideGoodsReceipt(input: { canManageCatalogue?: boolean; 
       }
       let balanceAfter: number;
       if (accepted > 0) {
+        // The most recently accepted delivery supplies the invoice rate. Missing rates never erase a cost.
+        const rate = line.invoiceLine.unitCost;
+        if (rate !== null) {
+          await tx.variantCost.upsert({ where: { variantId },
+            update: { purchasePrice: rate }, create: { variantId, purchasePrice: rate } });
+        }
+        const listPrice = prices.get(line.invoiceLineId);
+        if (listPrice) await tx.productVariant.update({where:{id:variantId},data:{listPrice}});
         const level = await tx.stockLevel.upsert({
           where: { variantId_godownId: { variantId, godownId: receipt.godownId } },
           update: { quantity: { increment: accepted } },
@@ -211,7 +233,7 @@ export async function decideGoodsReceipt(input: { canManageCatalogue?: boolean; 
     }
     const updated = await tx.goodsReceipt.update({ where: { id: receipt.id }, data: { status: "APPROVED", decidedById: input.userId, decidedAt: new Date() } });
     const approved = await tx.goodsReceiptLine.groupBy({ by: ["invoiceLineId"], where: { goodsReceipt: { invoiceId: receipt.invoiceId, status: "APPROVED" } }, _sum: { physicallyReceivedQty: true } });
-    const allReceived = receipt.invoice.lines.every((line) => (approved.find((entry) => entry.invoiceLineId === line.id)?._sum.physicallyReceivedQty ?? 0) >= line.invoiceQuantity);
+    const allReceived = receipt.invoice.lines.filter(l=>l.lineType==="STOCK").every((line) => (approved.find((entry) => entry.invoiceLineId === line.id)?._sum.physicallyReceivedQty ?? 0) >= line.invoiceQuantity);
     await tx.purchaseInvoice.update({ where: { id: receipt.invoiceId }, data: { status: allReceived ? "RECEIVED" : "PARTIALLY_RECEIVED" } });
     return tx.goodsReceipt.findUniqueOrThrow({ where: { id: updated.id }, include: { invoice: { include: { supplier: true } }, godown: true, submittedBy: { select: { id: true, name: true } }, decidedBy: { select: { id: true, name: true } }, lines: { include: { invoiceLine: { include: { variant: { include: { product: true } } } } } } } });
   }, {timeout:60000});
@@ -226,19 +248,26 @@ export async function closePurchaseInvoice(input: { userId: number; invoiceId: n
     const pending = await tx.goodsReceipt.count({ where: { invoiceId: invoice.id, status: "PENDING" } });
     if (pending > 0) throw new AppError("Decide all pending goods receipts before resolving this invoice", 409);
     const invoiceLines = await tx.purchaseInvoiceLine.findMany({ where: { invoiceId: invoice.id, lineType: "STOCK" } });
-    for (const line of invoiceLines) {
-      if (!line.invoiceQuantity) continue;
-      const [received, resolved] = await Promise.all([
-        tx.goodsReceiptLine.aggregate({ where: { invoiceLineId: line.id, goodsReceipt: { status: "APPROVED" } }, _sum: { physicallyReceivedQty: true } }),
-        tx.purchaseInvoiceResolution.aggregate({ where: { invoiceLineId: line.id }, _sum: { quantityResolved: true } }),
-      ]);
-      const outstanding = Math.max(0, line.invoiceQuantity - (received._sum.physicallyReceivedQty ?? 0) - (resolved._sum.quantityResolved ?? 0));
-      if (outstanding > 0) await tx.purchaseInvoiceResolution.create({ data: {
-        invoiceId: invoice.id, invoiceLineId: line.id, type: input.type ?? "OTHER", quantityResolved: outstanding,
+    // Batch the two totals once per invoice, even for deliveries with hundreds of lines.
+    const receipts = await tx.goodsReceiptLine.groupBy({
+      by: ["invoiceLineId"], where: { goodsReceipt: { invoiceId: invoice.id, status: "APPROVED" } },
+      _sum: { physicallyReceivedQty: true },
+    });
+    const resolutions = await tx.purchaseInvoiceResolution.groupBy({
+      by: ["invoiceLineId"], where: { invoiceId: invoice.id }, _sum: { quantityResolved: true },
+    });
+    const received = new Map(receipts.map(r => [r.invoiceLineId, r._sum.physicallyReceivedQty ?? 0]));
+    const resolved = new Map(resolutions.map(r => [r.invoiceLineId, r._sum.quantityResolved ?? 0]));
+    const data = invoiceLines.flatMap(line => {
+      const outstanding = line.invoiceQuantity - (received.get(line.id) ?? 0) - (resolved.get(line.id) ?? 0);
+      if (outstanding <= 0) return [];
+      return [{
+        invoiceId: invoice.id, invoiceLineId: line.id, type: input.type ?? "OTHER" as const, quantityResolved: outstanding,
         ...(input.creditNoteNumber && { creditNoteNumber: input.creditNoteNumber }), ...(input.creditAmount && { creditAmount: input.creditAmount }),
         note: input.reason.trim(), createdById: input.userId,
-      } });
-    }
+      }];
+    });
+    if (data.length) await tx.purchaseInvoiceResolution.createMany({ data });
     return tx.purchaseInvoice.update({
       where: { id: invoice.id },
       data: { status: "CLOSED", closedAt: new Date(), closedById: input.userId, closureNote: input.reason.trim() },

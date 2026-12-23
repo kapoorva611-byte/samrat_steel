@@ -3,6 +3,7 @@ import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { prisma } from "../../db.js";
 import { signToken } from "../../auth/jwt.js";
+import { personalPasswordSchema } from "../../auth/password.js";
 import { validateBody } from "../../middleware/validate.js";
 import { requireAuthAllowingPasswordChange } from "../../middleware/auth.js";
 
@@ -14,7 +15,7 @@ const loginSchema = z.object({
 });
 const changePasswordSchema = z.object({
   currentPassword: z.string().min(1),
-  newPassword: z.string().min(10, "New password must be at least 10 characters"),
+  newPassword: personalPasswordSchema,
 });
 
 const DUMMY_HASH = bcrypt.hashSync("not-a-real-password", 12);

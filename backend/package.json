@@ -5,6 +5,9 @@
   "main": "index.js",
   "type": "module",
   "scripts": {
+    "backup": "node src/scripts/backup.mjs backup",
+    "restore": "node src/scripts/backup.mjs restore",
+    "backup:test": "node src/scripts/backupCheck.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
     "db:test:migrate": "dotenv -e .env.test -- node src/scripts/assert-test-db.mjs && dotenv -e .env.test -- prisma migrate deploy",

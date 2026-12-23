@@ -1,3 +1,6 @@
+import { useShelf } from "../cataloguePrefs";
+import { formatDate } from "../format";
+import { ShelfActions } from "./ProductShelf";
 import { useText } from "../language";
 import { useState, useRef, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -47,8 +50,8 @@ function Sample({
       library={sampleId ? { brandId: p.brand.id, id: sampleId } : undefined} hex={v.swatchHex ?? known?.swatchHex} />
   );
 }
-type Location = { godown: string; quantity: number; counted: boolean };
-function ProductView({ product: p, first, close, pending }: { pending?: PendingPhoto[]; product: Product; first: Variant; close: () => void }) {
+type Location = { lastMovement?:string; countedAt?:string; godown: string; quantity: number; counted: boolean };
+export function ProductView({ product: p, first, close, pending }: { pending?: PendingPhoto[]; product: Product; first: Variant; close: () => void }) {
   const tr = useText();
   const { can } = useAuth();
   const [variant, setVariant] = useState(first);
@@ -61,6 +64,10 @@ function ProductView({ product: p, first, close, pending }: { pending?: PendingP
     enabled: can("stock.view"),
     queryFn: () =>
       api<{ total: number; godowns: Location[] }>("/stock/availability/" + variant.id + "?counts=true"),
+  });
+  const similar = useQuery({
+    queryKey: ["products","similar",p.id], enabled:can("stock.view") && stock.data?.total===0,
+    queryFn:()=>api<{id:number;name:string;modelCode:string|null;brand:string}[]>("/products/"+p.id+"/similar"),
   });
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -108,6 +115,8 @@ function ProductView({ product: p, first, close, pending }: { pending?: PendingP
               {[p.modelCode, p.series, variant.sku].filter(Boolean).join(" · ")}
             </p>
           </div>
+          <Link className={secondaryBtn} to={"/display/"+p.id}>{tr("Show customer")}</Link>
+          <ShelfActions id={p.id}/>
           <div className="flex flex-wrap gap-2">
             {p.variants
               .filter((v) => v.isActive)
@@ -151,12 +160,21 @@ function ProductView({ product: p, first, close, pending }: { pending?: PendingP
             <ErrorText error={stock.error} />
             {stock.data?.godowns.map((g) => (
               <div className="mt-2 flex justify-between border-t border-stone-200 pt-2" key={g.godown}>
-                <span>{g.godown}</span>
+                <span>{g.godown}
+                  {g.lastMovement && <small className="block">{tr("Last movement")} · {formatDate(g.lastMovement)}</small>}
+                  {g.countedAt && <small className="block">{tr("Last counted")} · {formatDate(g.countedAt)}</small>}
+                </span>
                 <b>{g.counted ? g.quantity : tr("Not counted")}</b>
               </div>
             ))}
             {stock.data && <p className="pt-3 font-semibold">{tr("Total recorded ·")} {stock.data.total}</p>}
           </div>
+          {stock.data?.total===0 && !!similar.data?.length && <div>
+            <b>{tr("Similar items in stock")}</b>
+            {similar.data.map(a=><Link className="block min-h-11 py-2 text-green-800 underline" key={a.id} to={"/display/"+a.id}>
+              {a.brand} · {a.name} {a.modelCode}
+            </Link>)}
+          </div>}
           {p.description && <p>{p.description}</p>}
           {[p.dimensions, variant.dimensions].map(
             (dims, i) =>
@@ -199,6 +217,7 @@ export default function CatalogueGrid({
   availability: string;
 }) {
   const tr = useText();
+  const shelf = useShelf();
   const [open, setOpen] = useState<{ product: Product; first: Variant } | null>(null);
   return (
     <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
@@ -230,7 +249,7 @@ export default function CatalogueGrid({
             key={p.id}
             disabled={!first}
             className="flex flex-col overflow-hidden rounded-xl border border-stone-200 bg-white text-left transition hover:border-green-600 hover:shadow-md"
-            onClick={() => setOpen({ product: p, first })}
+            onClick={() => {shelf.visit(p.id);setOpen({ product: p, first });}}
           >
             <ProductPhoto photo={photo} name={p.name} />
             <div className="space-y-2 p-4">

@@ -5,6 +5,7 @@ import { prisma } from "../../db.js";
 import { AppError } from "../../errors.js";
 import { validateBody } from "../../middleware/validate.js";
 import { requirePermission } from "../../middleware/auth.js";
+import { temporaryPasswordSchema } from "../../auth/password.js";
 
 export const usersRouter = Router();
 export const rolesRouter = Router();
@@ -23,7 +24,7 @@ const userSelect = {
 const createUserSchema = z.object({
   name: z.string().trim().min(1),
   email: z.string().trim().toLowerCase().email(),
-  password: z.string().min(10, "Password must be at least 10 characters"),
+  password: temporaryPasswordSchema,
   roleId: z.number().int().positive(),
   godownIds: z.array(z.number().int().positive()).max(100).optional(),
 });
@@ -39,7 +40,7 @@ const updateUserSchema = z
   });
 
 const resetPasswordSchema = z.object({
-  password: z.string().min(10, "Password must be at least 10 characters"),
+  password: temporaryPasswordSchema,
 });
 
 async function validateGodownAssignments(roleId: number, godownIds: number[]) {

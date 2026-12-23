@@ -8,6 +8,8 @@ export const supplierSchema = z.object({
   gstin: z.string().trim().toUpperCase().regex(/^[0-9A-Z]{15}$/).nullable().optional(),
 });
 
+export const sellingPrice = z.string().trim().regex(/^\d{1,10}(\.\d{1,2})?$/, "Enter a selling price in rupees").refine(value => Number(value) > 0, "Selling price must be above zero");
+
 export const invoiceSchema = z.object({
   supplierId: z.number().int().positive(),
   invoiceNumber: z.string().trim().min(1).max(100),
@@ -24,6 +26,7 @@ export const invoiceSchema = z.object({
     description: z.string().trim().max(500).optional(),
     supplierProductCode: z.string().trim().max(120).optional(),
     invoiceQuantity: z.number().int().nonnegative().default(0),
+    sellingPrice: sellingPrice.optional(),
     unitCost: z.string().regex(/^\d+(\.\d{1,2})?$/).optional(),
     lineSubtotal: z.string().regex(/^\d+(\.\d{1,2})?$/).optional(),
     taxRate: z.string().regex(/^\d+(\.\d{1,4})?$/).optional(),
@@ -32,6 +35,7 @@ export const invoiceSchema = z.object({
     lineTotal: z.string().regex(/^\d+(\.\d{1,2})?$/).optional(),
   }).superRefine((line, context) => {
     if (line.lineType === "STOCK" && (!line.variantId || line.invoiceQuantity <= 0)) context.addIssue({ code: "custom", message: "Stock lines need a matched variant and positive invoice quantity" });
+    if (line.lineType === "CHARGE" && line.sellingPrice) context.addIssue({code:"custom",message:"Charges cannot have a selling price"});
     if (line.lineType === "CHARGE" && line.variantId !== undefined) context.addIssue({ code: "custom", message: "Non-stock charges cannot be linked to a stock variant" });
     if (line.lineType === "CHARGE" && !line.description?.trim()) context.addIssue({ code: "custom", message: "Non-stock charges need a description" });
   })).min(1).max(500),
@@ -53,7 +57,9 @@ export const goodsReceiptSchema = z.object({
 });
 
 export const goodsReceiptDecisionSchema = z.discriminatedUnion("decision", [
-  z.object({ decision: z.literal("APPROVE"), links: z.array(z.object({
+  z.object({ decision: z.literal("APPROVE"),
+    prices: z.array(z.object({ invoiceLineId: z.number().int().positive(), sellingPrice })).max(500).optional(),
+    links: z.array(z.object({
     invoiceLineId: z.number().int().positive(), variantId: z.number().int().positive(),
   })).max(500).optional() }),
   z.object({ decision: z.enum(["RETURN","REJECT"]), rejectionReason: z.string().trim().min(1).max(500) }),

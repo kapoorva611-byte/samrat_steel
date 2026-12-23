@@ -164,3 +164,14 @@ html:lang(hi) .text-xs { font-size: .875rem; line-height: 1.5; }
   }
   main > .brand-logo { break-after: avoid; }
 }
+@media print {
+  body.printing-order #root { display: none !important; }
+  body.printing-order #print-order {
+    display: block !important;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    color: #111;
+    background: white;
+    font: 14pt/1.7 "IBM Plex Sans", sans-serif;
+  }
+}

@@ -169,10 +169,12 @@ it("stages PDF drafts privately, matches invoices and preserves counted stock ac
   const data = {
     ...row.extractedData,
     modelCode: "OAK-1",
-    variants: [{ sku: "ARA", colour: "Azure", colourCode: "03" }, { colour: "Black" }],
+    variants: [{ sku: "ARA", colour: "Azure", colourCode: "03", swatchHex: "#2277cc" }, { colour: "Black" }],
   };
   const edit = draftPath + "/rows/" + row.id;
+  await admin.patch(edit).send({ data: { ...data, variants: [{ swatchHex: "wrong" }] } }).expect(400);
   await admin.patch(edit).send({ data }).expect(200);
+  expect((await admin.get(base)).body[0].remaining).toBe(1);
   expect((await admin.get(url)).body.rows[0].reviewedData.modelCode).toBe("OAK-1");
   const cropped = await admin
     .post(draftPath + "/crop")
@@ -204,6 +206,8 @@ it("stages PDF drafts privately, matches invoices and preserves counted stock ac
     where: { sku: "ARA" },
     include: { product: { include: { brand: true } } },
   });
+  expect(variant.swatchHex).toBe("#2277cc");
+  expect((await admin.get(base)).body[0].remaining).toBe(0);
   expect(
     invoiceMatcher([variant], [])({ supplierProductCode: "ARA", description: null }, false).variantId,
   ).toBe(variant.id);
@@ -234,6 +238,14 @@ it("stages PDF drafts privately, matches invoices and preserves counted stock ac
   await staff.get("/api/images/" + ref.id + "/thumb").expect("Content-Type", /webp/).expect(200);
   await staff.get("/api/images/" + ref.id + "/medium").expect("Content-Type", /webp/).expect(200);
   await admin.patch(imageUrl).send({ decision: "APPROVE", rightsStatus: "VERIFIED" }).expect(409);
+  const chip = await admin.post(draftPath + "/crop").send({
+    page: 1, rowId: row.id, x: 0.1, y: 0.02, w: 0.5, h: 0.3, colourCode: "03",
+  }).expect(201);
+  const suggestion = (await admin.get(pendingUrl)).body.find((p: { id: number }) => p.id === chip.body.id);
+  expect(suggestion).toMatchObject({ sampleCode: "03", variantId: variant.id });
+  await admin.patch(url + "/images/" + chip.body.id).send({
+    decision: "APPROVE", rightsStatus: "VERIFIED", role: "COLOUR_SAMPLE", revision: suggestion.revision,
+  }).expect(201);
   expect(await prisma.stockMovement.count()).toBe(0);
   await prisma.stockLevel.create({ data: { variantId: variant.id, godownId: godown.id, quantity: 9 } });
   await prisma.product.update({ where: { id: variant.productId }, data: { description: "Keep" } });
@@ -263,5 +275,6 @@ it("stages PDF drafts privately, matches invoices and preserves counted stock ac
     description: "Keep",
     specifications: [{ label: "Material", value: "Wood" }],
   });
-  expect(await prisma.productImage.count()).toBe(1);
+  expect(await prisma.productImage.count({ where: { kind: "PHOTO" } })).toBe(1);
+  expect(await prisma.productImage.count({ where: { kind: "COLOUR_SAMPLE", variantId: variant.id } })).toBe(1);
 }, 60000);

@@ -11,3 +11,11 @@ dist
 skills-lock.json
 .ui_check
 AGENTS.md
+.check-dist/
+.env.*
+!.env.example
+*.pem
+*.key
+/*.pdf
+*.dump
+samrat-?????????????-*/

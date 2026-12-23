@@ -181,8 +181,23 @@ pdfReviewRouter.post("/:id/crop", validateBody(crop), async (req, res) => {
       page,
       saved,
     );
-    const image = await prisma.catalogueImportImage.create({
-      data: { ...asset, importId, proposedProductId: row.resultProductId },
+    const image = await prisma.$transaction(async (tx) => {
+      // Finalisation can finish while the page is being rendered.
+      await tx.$queryRaw`SELECT id FROM catalogue_imports WHERE id=${importId} FOR UPDATE`;
+      const current = await tx.catalogueImportRow.findFirst({
+        where: { id: rowId, importId, status: { not: "REJECTED" } },
+      });
+      if (!current) throw new AppError("Model no longer available", 409);
+      const productId = current.resultProductId;
+      const variants = productId && colourCode ? (await tx.productVariant.findMany({
+        where: { productId }, select: { id: true, colourCode: true },
+      })).filter(v => normal(v.colourCode) === normal(colourCode)) : [];
+      return tx.catalogueImportImage.create({
+        data: {
+          ...asset, importId, proposedProductId: productId,
+          proposedVariantId: variants.length === 1 ? variants[0]!.id : null,
+        },
+      });
     });
     res.status(201).json({ id: image.id });
   } catch (e) {

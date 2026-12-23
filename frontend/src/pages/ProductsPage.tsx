@@ -1,16 +1,20 @@
+import { usePreference, useShelf } from "../cataloguePrefs";
+import { ProductShelf } from "../components/ProductShelf";
+import Swatch from "../components/Swatch";
+import { sampleImageId } from "../images";
 import { useText } from "../language";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api";
-import CatalogueGrid from "../components/CatalogueGrid";
+import CatalogueGrid, { ProductView } from "../components/CatalogueGrid";
 import { ProductThumb } from "../components/ProductPhoto";
 import PhotoReview from "../components/PhotoReview";
 import { ProductTitle, VariantList } from "../components/ProductParts";
 import { productPhotos } from "../images";
 import { useAuth } from "../auth";
 import { useBrands, useDebounced, useCategories, usePendingPhotos } from "../hooks";
-import type { ProductList } from "../types";
+import type { ProductList, Product } from "../types";
 import { Card, ErrorText, Loading, PageHeader, inputClass, primaryBtn, secondaryBtn } from "../components/ui";
 
 export default function ProductsPage() {
@@ -18,15 +22,24 @@ export default function ProductsPage() {
   const { can } = useAuth();
   const queryClient = useQueryClient();
   const pending = usePendingPhotos();
+  const history = useQuery({
+    queryKey: ["catalogue-imports"],
+    queryFn: () => api<{ id: number; sourceType: string; remaining: number }[]>("/catalogue-imports"),
+    enabled: can("catalogue.manage"), staleTime: 30_000,
+  });
+  const draft = history.data?.find(b => b.sourceType === "application/pdf" && b.remaining > 0);
   const brands = useBrands();
   const categories = useCategories();
-  const [grid, setGrid] = useState(!can("catalogue.manage"));
-  const [availability, setAvailability] = useState("");
+  const [grid, setGrid] = usePreference("grid", !can("catalogue.manage"));
+  const shelf = useShelf();
+  const [open, setOpen] = useState<Product>();
+  function view(p:Product) { if(p.variants.some(v=>v.isActive)) { shelf.visit(p.id,!!search);setOpen(p); } }
+  const [availability, setAvailability] = usePreference("filter-availability", "");
   const [search, setSearch] = useState("");
-  const [modelCode, setModelCode] = useState("");
-  const [colour, setColour] = useState("");
-  const [brandId, setBrandId] = useState("");
-  const [categoryId, setCategoryId] = useState("");
+  const [modelCode, setModelCode] = usePreference("filter-modelCode", "");
+  const [colour, setColour] = usePreference("filter-colour", "");
+  const [brandId, setBrandId] = usePreference("filter-brandId", "");
+  const [categoryId, setCategoryId] = usePreference("filter-categoryId", "");
   const [page, setPage] = useState(1);
   const [showInactive, setShowInactive] = useState(false);
 
@@ -50,7 +63,7 @@ export default function ProductsPage() {
   });
 
   const params = new URLSearchParams({ page: String(page), pageSize: "20" });
-  if (grid) params.set("browse", "true");
+  params.set("browse", "true");
   if (availability) params.set("availability", availability);
   const term = useDebounced(search.trim());
   const code = useDebounced(modelCode.trim());
@@ -68,6 +81,12 @@ export default function ProductsPage() {
     placeholderData: keepPreviousData,
   });
   const searching = isPlaceholderData || term !== search.trim() || code !== modelCode.trim() || shade !== colour.trim();
+  const samples = new Map<string,{ product:Product; variant:Product["variants"][number] }>();
+  for (const product of data?.items ?? []) for (const variant of product.variants) {
+    const label=variant.colour || variant.libraryName || variant.colourCode;
+    if (label && variant.isActive && !samples.has(label) && samples.size<10) samples.set(label,{product,variant});
+  }
+  const first = open?.variants.find(v=>v.isActive);
   const totalPages = data ? Math.max(1, Math.ceil(data.total / data.pageSize)) : 1;
 
   return (
@@ -87,8 +106,17 @@ export default function ProductsPage() {
           </div>
         )}
       </PageHeader>
+      <ProductShelf open={view}/>
+      {open && first && <ProductView product={open} first={first} pending={pending.byProduct.get(open.id)} close={()=>setOpen(undefined)}/>}
       <ErrorText error={pending.error} />
+      {can("catalogue.manage") && draft && (
+        <Link to={"/catalogue/imports?pdf=1&batch=" + draft.id}
+          className="mb-3 flex min-h-12 items-center justify-between gap-2 rounded-lg bg-amber-50 p-3 font-medium text-amber-900">
+          {tr("Continue catalogue review")} ({draft.remaining}) <span aria-hidden>→</span>
+        </Link>
+      )}
       <PhotoReview photos={pending.photos} />
+      <PhotoReview photos={pending.swatches} />
       <Card className="mb-4">
         <div className="space-y-2">
           <input
@@ -203,6 +231,14 @@ export default function ProductsPage() {
           </label>
         )}
       </Card>
+      {samples.size>0 && <div className="mb-4 flex gap-2 overflow-x-auto">
+        {Array.from(samples,([name,{product,variant:v}])=><button key={name} className={secondaryBtn+" shrink-0 aria-pressed:border-green-700"} aria-pressed={colour===name}
+          onClick={()=>{setColour(colour===name?"":name);setPage(1);}}>
+          <Swatch size="sm" name={name} hex={v.swatchHex} sampleImageId={sampleImageId(product.images,v.id)}
+            library={v.librarySampleId?{brandId:product.brand.id,id:v.librarySampleId}:undefined}/>
+          {name}
+        </button>)}
+      </div>}
       {(isLoading || searching) && <Loading />}
       <ErrorText error={error} />
       <ErrorText error={toggle.error ?? remove.error} />
@@ -230,7 +266,7 @@ export default function ProductsPage() {
                         <ProductThumb photo={productPhotos(product.images, pending.byProduct.get(product.id))[0]} name={product.name} />
                       </td>
                       <td className="min-w-36 py-3">
-                        <ProductTitle product={product} />
+                        <button className="min-h-11 text-left text-green-800 underline" onClick={()=>view(product)}><ProductTitle product={product}/></button>
                       </td>
                       <td className="py-3">{product.brand.name}</td>
                       <td className="py-3">{product.category.name}</td>

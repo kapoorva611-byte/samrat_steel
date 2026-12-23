@@ -109,7 +109,9 @@ stockRouter.post(
   requirePermission("stock.manage"),
   validateBody(receiptSchema),
   async (req, res) => {
-    const result = await receiveStock({ ...req.body, userId: req.user!.id });
+    const requestId = req.get("Idempotency-Key");
+    if (requestId !== undefined && !/^[a-z0-9-]{16,64}$/i.test(requestId)) throw new AppError("Invalid receipt reference");
+    const result = await receiveStock({ ...req.body, userId: req.user!.id, ...(requestId && {requestId}) });
     res.status(201).json(result);
   },
 );
@@ -242,12 +244,16 @@ stockRouter.get(
   });
 
   const history=req.query.counts==="true"?await prisma.stockMovement.groupBy({
-    where:{variantId,godownId:{in:godowns.map(g=>g.id)}},by:["godownId"]
+    where:{variantId,godownId:{in:godowns.map(g=>g.id)}},by:["godownId"], _max: { createdAt: true }
   }):[];
   const perGodown = godowns.map((g) => ({
     godownId: g.id,
     godown: g.name,
-    ...(req.query.counts==="true"&&{counted:history.some(h=>h.godownId===g.id)||variant.stockLevels.some(l=>l.godownId===g.id && (l.quantity>0||l.countedAt))}),
+    ...(req.query.counts==="true"&&{
+      counted:history.some(h=>h.godownId===g.id)||variant.stockLevels.some(l=>l.godownId===g.id && (l.quantity>0||l.countedAt)),
+      lastMovement: history.find(h=>h.godownId===g.id)?._max.createdAt ?? null,
+      countedAt: variant.stockLevels.find(l=>l.godownId===g.id)?.countedAt ?? null,
+    }),
     quantity:
       variant.stockLevels.find((level) => level.godownId === g.id)?.quantity ?? 0,
   }));

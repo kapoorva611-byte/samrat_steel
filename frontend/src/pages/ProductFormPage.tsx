@@ -1,5 +1,5 @@
 import { useText } from "../language";
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api";
@@ -10,25 +10,29 @@ import SpecsInput, { specsProblem, specsToPayload, type SpecRow } from "../compo
 import VariantQuickEntry, { blankRow, rowsToPayload, type VariantRow } from "../components/VariantQuickEntry";
 import { Card, ErrorText, Field, PageHeader, inputClass, primaryBtn, secondaryBtn } from "../components/ui";
 
-function QuickAdd({ label, path, queryKey }: { label: string; path: string; queryKey: string }) {
+function QuickAdd({ label, path, queryKey, select }: { select: (value: string) => void; label: string; path: string; queryKey: string }) {
   const tr = useText();
   const queryClient = useQueryClient();
   const [name, setName] = useState("");
 
+  const panel = useRef<HTMLDetailsElement>(null);
   const mutation = useMutation({
-    mutationFn: () => api(path, { method: "POST", body: { name: name.trim() } }),
-    onSuccess: () => {
+    mutationFn: () => api<{ id: number }>(path, { method: "POST", body: { name: name.trim() } }),
+    onSuccess: (item) => {
+      select(String(item.id));
+      if (panel.current) panel.current.open = false;
       setName("");
       queryClient.invalidateQueries({ queryKey: [queryKey] });
     },
   });
 
   function add() {
-    if (name.trim()) mutation.mutate();
+    if (name.trim() && !mutation.isPending) mutation.mutate();
   }
 
   return (
-    <div className="mt-2">
+    <details className="mt-1" ref={panel}>
+      <summary className="cursor-pointer py-2 font-medium text-green-800">{tr(label)}</summary>
       <div className="flex gap-2">
         <input
           value={name}
@@ -39,15 +43,15 @@ function QuickAdd({ label, path, queryKey }: { label: string; path: string; quer
               add();
             }
           }}
-          placeholder={label}
+          placeholder={tr(label)} aria-label={tr(label)}
           className="w-full rounded-lg border border-gray-300 px-3 py-1.5 text-sm"
         />
-        <button type="button" onClick={add} className={secondaryBtn}>
+        <button type="button" disabled={!name.trim() || mutation.isPending} onClick={add} className={secondaryBtn}>
           {tr("Add")}
         </button>
       </div>
       {mutation.error && <ErrorText error={mutation.error} />}
-    </div>
+    </details>
   );
 }
 
@@ -55,7 +59,15 @@ export default function ProductFormPage() {
   const tr = useText();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { can } = useAuth();
+  const { can, user } = useAuth();
+  const draftKey = "new-product-" + user?.id;
+  const [draft] = useState(() => {
+    try {
+      const data = JSON.parse(sessionStorage.getItem(draftKey) ?? "null");
+      if (typeof data?.name === "string" && typeof data.modelCode === "string" && typeof data.series === "string")
+        return {name: String(data.name), modelCode: String(data.modelCode), series: String(data.series)};
+    } catch { /* Storage is optional. */ }
+  });
   const canSeeCost = can("costs.view");
   const brands = useBrands();
   const categories = useCategories();
@@ -63,9 +75,9 @@ export default function ProductFormPage() {
   const nameRef = useRef<HTMLInputElement>(null);
   const modeRef = useRef<"list" | "another" | "photos">("list");
 
-  const [name, setName] = useState("");
-  const [modelCode, setModelCode] = useState("");
-  const [series, setSeries] = useState("");
+  const [name, setName] = useState(draft?.name ?? "");
+  const [modelCode, setModelCode] = useState(draft?.modelCode ?? "");
+  const [series, setSeries] = useState(draft?.series ?? "");
   const [description, setDescription] = useState("");
   const [dims, setDims] = useState(emptyDimensions());
   const [specs, setSpecs] = useState<SpecRow[]>([]);
@@ -75,11 +87,23 @@ export default function ProductFormPage() {
   const [savedName, setSavedName] = useState("");
   const [localProblem, setLocalProblem] = useState("");
 
+  useEffect(() => {
+    const dirty = !!(name || modelCode || series);
+    try {
+      if (dirty) sessionStorage.setItem(draftKey, JSON.stringify({name,modelCode,series}));
+      else sessionStorage.removeItem(draftKey);
+    } catch { /* Keep the current form even if storage is unavailable. */ }
+    function warn(e: BeforeUnloadEvent) { e.preventDefault(); e.returnValue = true; }
+    if (dirty) window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [draftKey,name,modelCode,series]);
+
   const palette = useBrandColours(brandId);
 
   const mutation = useMutation({
     mutationFn: (body: unknown) => api<{ id: number }>("/products", { method: "POST", body }),
     onSuccess: (created) => {
+      try { sessionStorage.removeItem(draftKey); } catch { /* private mode */ }
       for (const key of ["products", "variant-search", "stock-summary", "dashboard", "brand-colours"]) {
         queryClient.invalidateQueries({ queryKey: [key] });
       }
@@ -90,6 +114,7 @@ export default function ProductFormPage() {
         setSavedName(name.trim());
         setName("");
         setModelCode("");
+        setSeries("");
         setDescription("");
         setDims(emptyDimensions());
         setSpecs([]);
@@ -105,6 +130,7 @@ export default function ProductFormPage() {
 
   function submit(e: FormEvent) {
     e.preventDefault();
+    if (mutation.isPending) return;
     setSavedName("");
 
     const problem = specsProblem(specs);
@@ -128,7 +154,7 @@ export default function ProductFormPage() {
     <div className="max-w-3xl">
       <PageHeader
         title={tr("Add product")}
-        subtitle="Only the name, brand and category are needed. Everything else can be added later."
+        subtitle="Enter name, brand and category. We create an SKU for every colour and size."
       />
 
       {savedName && (
@@ -137,12 +163,13 @@ export default function ProductFormPage() {
         </p>
       )}
 
+      {draft && !savedName && <p className="mb-3 text-green-800">{tr("Name, model and series restored. Please check the other fields.")}</p>}
       <form onSubmit={submit} className="space-y-6">
         <Card>
-          <h2 className="mb-3 font-semibold text-gray-900">1. The model</h2>
-          <div className="grid gap-4 sm:grid-cols-3">
-            <div className="sm:col-span-3">
-              <Field label="Model / product name (as the catalogue prints it)">
+          <ErrorText error={brands.error ?? categories.error} />
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="sm:col-span-2">
+              <Field label="Product name">
                 <input
                   ref={nameRef}
                   required
@@ -166,10 +193,10 @@ export default function ProductFormPage() {
                   ))}
                 </select>
               </Field>
-              <QuickAdd label="New brand" path="/brands" queryKey="brands" />
+              <QuickAdd label="New brand" path="/brands" queryKey="brands" select={setBrandId} />
             </div>
 
-            <div className="sm:col-span-2">
+            <div>
               <Field label="Category">
                 <select required value={categoryId} onChange={(e) => setCategoryId(e.target.value)} className={inputClass}>
                   <option value="">{tr("Choose a category")}</option>
@@ -180,7 +207,7 @@ export default function ProductFormPage() {
                   ))}
                 </select>
               </Field>
-              <QuickAdd label="New category" path="/categories" queryKey="categories" />
+              <QuickAdd label="New category" path="/categories" queryKey="categories" select={setCategoryId} />
             </div>
 
             <Field label="Model code (optional)">
@@ -191,7 +218,13 @@ export default function ProductFormPage() {
                 className={inputClass}
               />
             </Field>
-            <div className="sm:col-span-2">
+          </div>
+
+          <details className="mt-5">
+            <summary className="cursor-pointer py-2 font-medium text-green-800">
+              {tr("More details (optional)")}
+            </summary>
+            <div className="mt-4 space-y-5">
               <Field label="Series (optional)">
                 <input
                   value={series}
@@ -200,14 +233,6 @@ export default function ProductFormPage() {
                   className={inputClass}
                 />
               </Field>
-            </div>
-          </div>
-
-          <details className="mt-5">
-            <summary className="cursor-pointer text-sm text-green-700">
-              Model details: dimensions, description, specifications (optional)
-            </summary>
-            <div className="mt-4 space-y-5">
               <div>
                 <p className="mb-1 text-sm font-medium text-gray-700">Dimensions, in millimetres, as printed</p>
                 <DimensionsInput value={dims} onChange={setDims} />
@@ -224,11 +249,13 @@ export default function ProductFormPage() {
         </Card>
 
         <Card>
-          <h2 className="mb-1 font-semibold text-gray-900">2. Colours and sizes</h2>
-          <p className="mb-4 text-sm text-gray-500">
-            If the product has no colours or sizes, leave this as it is. One variant is created automatically.
-          </p>
-          <VariantQuickEntry rows={rows} onChange={setRows} canSeeCost={canSeeCost} palette={palette.data ?? []} />
+          <details>
+            <summary className="cursor-pointer py-2 font-semibold text-green-800">
+              {tr("Colours, sizes and prices (optional)")} {rows.length > 1 && "(" + rows.length + ")"}
+            </summary>
+            <p className="mb-4 text-sm text-gray-600">{tr("Leave blank for one standard option.")}</p>
+            <VariantQuickEntry rows={rows} onChange={setRows} canSeeCost={canSeeCost} palette={palette.data ?? []} />
+          </details>
         </Card>
 
         <ErrorText error={localProblem ? new Error(localProblem) : mutation.error} />

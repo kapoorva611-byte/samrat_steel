@@ -1,17 +1,21 @@
-import ReceiptsPage from "./pages/ReceiptsPage";
 import { Navigate, Route, Routes } from "react-router-dom";
 import ProtectedRoute from "./components/ProtectedRoute";
 import LoginPage from "./pages/LoginPage";
 import DashboardPage from "./pages/DashboardPage";
-import ProductsPage from "./pages/ProductsPage";
-import StockPage from "./pages/StockPage";
-import StockActionsPage from "./pages/StockActionsPage";
-import MovementsPage from "./pages/MovementsPage";
 import RequirePermission from "./components/RequirePermission";
 import Layout from "./components/Layout";
-import AccountPage from "./pages/AccountPage";
-import StockRequestsPage from "./pages/StockRequestsPage";
-import { lazy } from "react";
+import { lazy, Suspense } from "react";
+import { Loading } from "./components/ui";
+const ReceiptsPage = lazy(()=>import("./pages/ReceiptsPage"));
+const ProductsPage = lazy(()=>import("./pages/ProductsPage"));
+const StockPage = lazy(()=>import("./pages/StockPage"));
+const StockActionsPage = lazy(()=>import("./pages/StockActionsPage"));
+const MovementsPage = lazy(()=>import("./pages/MovementsPage"));
+const AccountPage = lazy(()=>import("./pages/AccountPage"));
+const StockRequestsPage = lazy(()=>import("./pages/StockRequestsPage"));
+const CustomerDisplay = lazy(()=>import("./pages/CustomerDisplay"));
+const SuggestedPurchases = lazy(()=>import("./pages/SuggestedPurchases"));
+const SlowStock = lazy(()=>import("./pages/SlowStock"));
 
 const PurchasesPage = lazy(() => import("./pages/PurchasesPage"));
 const SupplierProfilePage = lazy(() => import("./pages/SupplierProfilePage"));
@@ -26,6 +30,9 @@ export default function App() {
     <Routes>
       <Route path="/login" element={<LoginPage />} />
       <Route element={<ProtectedRoute />}>
+        <Route element={<RequirePermission permission="catalogue.view" />}>
+          <Route path="/display/:id" element={<Suspense fallback={<Loading/>}><CustomerDisplay/></Suspense>}/>
+        </Route>
         <Route element={<Layout />}>
           <Route path="/" element={<DashboardPage />} />
           <Route element={<RequirePermission permission="catalogue.view" />}>
@@ -52,6 +59,10 @@ export default function App() {
             <Route path="/submissions" element={<ReceiptsPage view="history"/>}/>
           </Route>
           <Route element={<RequirePermission permission="stock.manage" />}>
+            <Route path="/reports/slow" element={<SlowStock/>}/>
+            <Route element={<RequirePermission permission="purchases.manage" />}>
+              <Route path="/purchases/suggested" element={<SuggestedPurchases/>}/>
+            </Route>
             <Route path="/approvals" element={<ReceiptsPage view="approve"/>}/>
           </Route>
           <Route element={<RequirePermission permission="godowns.manage" />}>
