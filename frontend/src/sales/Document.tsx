@@ -16,7 +16,7 @@ import {
   primaryBtn,
   secondaryBtn,
 } from "../components/ui";
-import { PaymentInput, Select, Text, grid } from "./controls";
+import { PaymentInput, SaleOption, Select, Text, grid } from "./controls";
 import {
   changes,
   newKey,
@@ -273,7 +273,8 @@ function View({ d }: { d: Detail }) {
         {d.lines.map((l) => (
           <div key={l.id} className="flex flex-wrap items-center justify-between gap-2 border-b py-3">
             <div className="min-w-0 break-words">
-              <b>{item(l.variantId).name}</b> · {item(l.variantId).option}
+              <b>{item(l.variantId).name}</b>
+              <SaleOption item={item(l.variantId)} />
               <p>
                 {l.quantity} × {inr(item(l.variantId).rate)} · {tr("Discount")}{" "}
                 {inr(item(l.variantId).reduction)}

@@ -15,6 +15,7 @@ import {
   DiscountInput,
   PaymentInput,
   ProductPhoto,
+  SaleOption,
   QuickAdd,
   Select,
   Shortage,
@@ -95,6 +96,7 @@ export function Checkout({
             name: item.name,
             model: item.model,
             option: item.option,
+            swatch: item.swatch,
             quantity: 1,
             rate: item.price ?? "",
             hsn: "",
@@ -442,7 +444,7 @@ export function Checkout({
                   className={
                     term
                       ? "mt-2 grid max-h-72 overflow-auto divide-y divide-gray-100"
-                      : "mt-2 flex gap-2 overflow-x-auto pb-1"
+                      : "mt-2 flex snap-x gap-2 overflow-x-auto pb-1"
                   }
                 >
                   {term.trim() === q &&
@@ -451,16 +453,19 @@ export function Checkout({
                         key={p.id}
                         className={
                           "flex min-h-16 items-center gap-2 rounded-lg p-2 text-left hover:bg-green-50 " +
-                          (!term ? "w-52 shrink-0 border border-gray-200" : "")
+                          (!term
+                            ? "w-60 max-w-full shrink-0 snap-start border border-gray-200 sm:w-[clamp(13rem,(100%_-_1rem)/3,15rem)]"
+                            : "")
                         }
                         onClick={() => add(p)}
                       >
                         <ProductPhoto item={p} />
                         <span className="min-w-0 flex-1">
                           <b className="block truncate">{p.name}</b>
-                          <span className="block truncate text-xs text-gray-600">
+                          <SaleOption item={p} />
+                          <span className="block break-words text-xs text-gray-600">
                             {term ? p.model + " · " : ""}
-                            {p.option} · {p.sku}
+                            {p.sku}
                           </span>
                           <span className="text-sm font-medium text-green-800">
                             {term ? place?.name + " · " : ""}
@@ -502,8 +507,9 @@ export function Checkout({
                   {t && <ProductPhoto item={t} />}
                   <div className="min-w-0 flex-1 break-words">
                     <b>{t?.name || line.name}</b>
+                    <SaleOption item={t ?? line} />
                     <p className="text-sm text-gray-600">
-                      {t?.model || line.model} · {t?.option || line.option} {t?.sku}
+                      {[t?.model || line.model, t?.sku].filter(Boolean).join(" · ")}
                     </p>
                     <p className="text-sm">
                       {place?.name} ·{" "}

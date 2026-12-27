@@ -16,11 +16,21 @@ export type Customer = Buyer & {
   godown: { id: number; name: string };
 };
 export type Discount = { mode: string; value: string };
-export type Item = {
+// Older held bills and saved invoices only have the option text.
+export type VariantOption = {
+  option: string;
+  swatch?: {
+    name: string | null;
+    code: string | null;
+    hex: string | null;
+    sampleImageId: number | null;
+    library: { brandId: number; id: number } | null;
+  } | null;
+};
+export type Item = VariantOption & {
   id: number;
   name: string;
   model: string;
-  option: string;
   sku: string;
   imageId: number | null;
   price: string | null;
@@ -31,11 +41,10 @@ export type Item = {
   physicalQty: number;
   previous?: string;
 };
-export type Line = {
+export type Line = VariantOption & {
   variantId: number;
   name: string;
   model: string;
-  option: string;
   quantity: number;
   discount: Discount;
   rate: string;
@@ -215,7 +224,12 @@ export function copyForm(d: Detail, kind: Kind, link: boolean): Form {
     dueDate: "",
     kind,
     ...(link && { sourceId: d.id }),
-    items: form.items.map(standard),
+    // A customer saved at checkout gets an ID after the original form was filled in.
+    ...(d.customerId != null && { customerId: d.customerId }),
+    items: form.items.map((line) => {
+      const saved = d.snapshot.totals.lines.find((item) => item.id === line.variantId);
+      return standard({ ...line, option: saved?.option ?? line.option, swatch: saved?.swatch });
+    }),
     payments: [],
     manualConfirmed: false,
     manualReason: "",

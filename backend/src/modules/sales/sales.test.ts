@@ -334,7 +334,11 @@ it("revises a zero-stock quote, reserves an order and converts only once", async
   expect(await prisma.stockMovement.count()).toBe(1);
 });
 it("renders immutable multipage, quotation and receipt PDFs with matching totals and no internal labels", async () => {
-  const { admin, form, product, line } = await setup(100);
+  const { admin, form, product, line, variantId } = await setup(100);
+  await prisma.productVariant.update({ where: { id: variantId }, data: { colour: null, colourCode: "49" } });
+  const shade = await prisma.brandColour.create({
+    data: { brandId: product.brandId, code: "49", name: "Dream Grey", swatchHex: "#61666b" },
+  });
   const path = "../output/pdf";
   const sample = process.env.SALES_SAMPLES === "1";
   if (sample) fs.mkdirSync(path, { recursive: true });
@@ -369,6 +373,7 @@ it("renders immutable multipage, quotation and receipt PDFs with matching totals
       items: [{ ...line(3), rate: "850.50" }],
     }).expect(201)
   ).body;
+  await prisma.brandColour.update({ where: { id: shade.id }, data: { name: "Changed shade" } });
   await prisma.product.update({ where: { id: product.id }, data: { name: "New catalogue name" } });
   const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
   async function check(id: number, format: string, name: string, multi = false) {
@@ -390,7 +395,8 @@ it("renders immutable multipage, quotation and receipt PDFs with matching totals
     if (multi) expect(doc.numPages).toBeGreaterThan(1);
     else {
       expect(text).toContain("Amber stacking chair");
-      expect(text).not.toMatch(/UNTRACKED|New catalogue name/);
+      expect(text).toMatch(/Dream\s+Grey\s*·\s*49/);
+      expect(text).not.toMatch(/UNTRACKED|New catalogue name|Changed shade/);
       if (id === bill.id) expect(text.replace(/[,\s]/g, "")).toContain(bill.snapshot.totals.total);
     }
     await task.destroy();
@@ -709,4 +715,121 @@ it("lets assigned staff and managers bill and quote without customer data but ne
     ).not.toContain(remote.id);
   }
   expect(await prisma.customer.count()).toBe(2);
+});
+it("keeps one model photo and distinguishes variants by approved samples, brand colour names and codes", async () => {
+  const { product, variantId, second, staff, godownId, line, form, stock, userId } = await setup();
+  const brandId = product.brandId;
+  await prisma.productVariant.update({ where: { id: variantId }, data: { colour: null, colourCode: "28" } });
+  await prisma.productVariant.update({
+    where: { id: second },
+    data: { colour: null, colourCode: "49", size: "Large" },
+  });
+  const third = await prisma.productVariant.create({
+    data: { productId: product.id, sku: "WINE-3", colourCode: "76" },
+  });
+  const photo = await prisma.productImage.create({
+    data: { productId: product.id, fileKey: "shared-chair", kind: "PHOTO" },
+  });
+  const sample = await prisma.productImage.create({
+    data: { productId: product.id, variantId, kind: "COLOUR_SAMPLE", fileKey: "sample-28" },
+  });
+  await prisma.productImage.create({
+    data: {
+      productId: product.id,
+      variantId: third.id,
+      kind: "COLOUR_SAMPLE",
+      fileKey: "pending-76",
+      approvalStatus: "PENDING",
+    },
+  });
+  const batch = await prisma.catalogueImport.create({
+    data: { sourceName: "sample", sourceType: "PDF", sourceHash: "sample", uploadedById: userId },
+  });
+  const source = await prisma.catalogueImportImage.create({
+    data: {
+      sourceName: "sample",
+      sourceFileKey: "sample",
+      thumbnailFileKey: "small",
+      importId: batch.id,
+      mimeType: "image/webp",
+      extractionMetadata: {},
+      matchEvidence: {},
+      reviewStatus: "APPROVED",
+      rightsStatus: "VERIFIED",
+    },
+  });
+  const library = await prisma.brandColour.create({
+    data: { brandId, code: "49", name: "Dream Grey", swatchImageId: source.id, swatchHex: "#61666b" },
+  });
+  await prisma.brandColour.createMany({
+    data: [
+      { brandId, code: "28", name: "Umbra", swatchHex: "#966739" },
+      { brandId, code: "76", name: "Red Wine", swatchHex: "#ca393b" },
+    ],
+  });
+  const lookup = async (q = "") =>
+    (
+      await staff
+        .get(root + "/items")
+        .query({ godownId, q })
+        .expect(200)
+    ).body;
+  expect(await lookup()).toMatchObject([
+    {
+      id: variantId,
+      option: "Umbra · 28",
+      imageId: photo.id,
+      swatch: { name: "Umbra", code: "28", sampleImageId: sample.id },
+    },
+    {
+      id: second,
+      option: "Dream Grey · 49 · Large",
+      imageId: photo.id,
+      swatch: { library: { brandId, id: library.id }, sampleImageId: null },
+    },
+    {
+      id: third.id,
+      option: "Red Wine · 76",
+      imageId: photo.id,
+      swatch: { hex: "#ca393b", sampleImageId: null },
+    },
+  ]);
+  expect(await lookup("chair dream grey")).toMatchObject([{ id: second }]);
+  await prisma.catalogueImportImage.update({
+    where: { id: source.id },
+    data: { rightsStatus: "UNREVIEWED" },
+  });
+  expect((await lookup("Dream"))[0].swatch.library).toBeNull();
+  await prisma.productVariant.update({
+    where: { id: second },
+    data: { colour: "Blue", swatchHex: "#123456" },
+  });
+  expect(await lookup("dream")).toHaveLength(0);
+  expect((await lookup("Blue"))[0].swatch).toMatchObject({ name: "Blue", hex: "#123456", library: null });
+  await prisma.product.create({
+    data: {
+      name: "Other chair",
+      brand: { create: { name: "Other brand" } },
+      category: { connect: { id: product.categoryId } },
+      variants: { create: { sku: "OTHER-1", colourCode: "28" } },
+    },
+  });
+  expect(await lookup("Umbra")).toHaveLength(1);
+  expect((await lookup("OTHER-1"))[0]).toMatchObject({
+    option: "28",
+    swatch: { name: null, code: "28", hex: null, sampleImageId: null },
+  });
+  const sale = (
+    await post(staff, {
+      ...form(),
+      items: [{ ...line(1), option: "Wrong", swatch: { name: "Wrong" } }],
+    }).expect(201)
+  ).body;
+  expect(sale.snapshot.totals.lines[0]).toMatchObject({
+    id: variantId,
+    option: "Umbra · 28",
+    swatch: { sampleImageId: sample.id },
+  });
+  expect((await stock()).quantity).toBe(4);
+  expect(await prisma.stockMovement.findMany({ select: { variantId: true } })).toEqual([{ variantId }]);
 });

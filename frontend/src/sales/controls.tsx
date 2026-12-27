@@ -3,12 +3,14 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { api } from "../api";
 import { ErrorText, Field, inputClass, secondaryBtn, primaryBtn } from "../components/ui";
 import { useText } from "../language";
+import Swatch from "../components/Swatch";
 import {
   type Discount,
   type Buyer,
   type Customer,
   type Payment,
   type Item,
+  type VariantOption,
   type Line,
   standard,
   inr,
@@ -254,6 +256,30 @@ export function CustomerSearch({ id, pick }: { id: number; pick: (v: Customer) =
     </div>
   );
 }
+export function SaleOption({ item }: { item: VariantOption }) {
+  const tr = useText();
+  const { option, swatch } = item;
+  if (!swatch) return option ? <span className="block text-sm font-medium">{option}</span> : null;
+  const { name, code, hex, library, sampleImageId } = swatch;
+  return (
+    <span className="my-1 flex min-w-0 items-center gap-2 text-sm font-semibold leading-snug">
+      {(code || hex || sampleImageId || library) && (
+        <Swatch
+          name={name}
+          code={code}
+          hex={hex}
+          sampleImageId={sampleImageId}
+          library={library ?? undefined}
+        />
+      )}
+      <span className="min-w-0 break-words">
+        {!name && code ? tr("Colour code") + " " : ""}
+        {option || tr("Colour")}
+      </span>
+    </span>
+  );
+}
+
 export function ProductPhoto({ item }: { item: Pick<Item, "imageId" | "name"> }) {
   return item.imageId ? (
     <img

@@ -104,7 +104,7 @@ export const formSchema = z
           untracked: z.number().int().nonnegative().max(1000000).default(0),
           name: text(240),
           model: text(90),
-          option: text(100),
+          option: text(300),
           quantity: id.max(1000000),
           rate: positive,
           discount,
@@ -148,6 +148,13 @@ export type Item = {
   name: string;
   model: string;
   option: string;
+  swatch: {
+    name: string | null;
+    code: string | null;
+    hex: string | null;
+    sampleImageId: number | null;
+    library: { brandId: number; id: number } | null;
+  } | null;
   sku: string;
   price: string | null;
   imageId: number | null;

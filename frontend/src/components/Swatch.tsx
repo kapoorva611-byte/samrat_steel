@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useText } from "../language";
 import { imageUrl } from "../images";
 
@@ -41,7 +42,9 @@ export default function Swatch({
 }) {
   const tr = useText();
   const px = SIZES[size];
-  const state = swatchState(hex, sampleImageId ?? library?.id);
+  const [failed, setFailed] = useState<string>();
+  const src = sampleImageId ? imageUrl(sampleImageId, "thumb") : library ? `/api/brands/${library.brandId}/colours/${library.id}/sample` : undefined;
+  const state = swatchState(hex, src === failed ? null : sampleImageId ?? library?.id);
   const who = [code ? `${tr("code")} ${code}` : null, name].filter(Boolean).join(", ") || tr("no colour");
   const title = `${who}: ${tr(SWATCH_TEXT[state])}`;
 
@@ -57,7 +60,7 @@ export default function Swatch({
         className={`relative block shrink-0 overflow-hidden rounded-md ${border}`}
       >
         {state === "verified" && (
-          <img loading="lazy" decoding="async" src={sampleImageId ? imageUrl(sampleImageId, "thumb") : `/api/brands/${library!.brandId}/colours/${library!.id}/sample`} alt="" className="h-full w-full object-cover" />
+          <img loading="lazy" decoding="async" src={src} onError={() => setFailed(src)} alt="" className="h-full w-full object-cover" />
         )}
         {state === "approximate" && <span className="block h-full w-full" style={{ backgroundColor: hex as string }} />}
         {state === "unknown" && (

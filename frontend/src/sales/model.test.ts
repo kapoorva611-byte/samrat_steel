@@ -1,5 +1,15 @@
 import { describe, it, expect } from "vitest";
-import { blankForm, blankPayment, discount, paise, settlement, standard, stockException } from "./model";
+import {
+  copyForm,
+  type Detail,
+  blankForm,
+  blankPayment,
+  discount,
+  paise,
+  settlement,
+  standard,
+  stockException,
+} from "./model";
 
 describe("billing and Khata", () => {
   it("leaves credit unpaid and records no new cash when an advance covers a sale", () => {
@@ -38,4 +48,35 @@ describe("billing and Khata", () => {
     expect(stockException(standard(line))).toBe(false);
     expect(standard({ ...line, untracked: 1 }).stockVersion).toBe("");
   });
+});
+it("keeps the chosen colour when converting a quote and still reads older bills", () => {
+  const swatch = { name: "Umbra", code: "28", hex: "#966739", sampleImageId: 3, library: null };
+  const snapshot = {
+    form: {
+      ...blankForm("QUOTE", 1),
+      items: [
+        { variantId: 2, option: "28" },
+        { variantId: 5, option: "Blue" },
+      ],
+    },
+    totals: {
+      lines: [
+        { id: 2, option: "Umbra · 28", swatch },
+        { id: 5, option: "Blue" },
+      ],
+    },
+  };
+  const bill = copyForm({ id: 1, snapshot } as unknown as Detail, "BILL", true);
+  expect(bill.items[0]).toMatchObject({ variantId: 2, option: "Umbra · 28", swatch });
+  expect(bill.items[1]?.option).toBe("Blue");
+});
+
+it("keeps a customer first saved on the quotation through revision and conversion", () => {
+  const form = { ...blankForm("QUOTE", 1), saveCustomer: true };
+  const quote = { id: 7, customerId: 42, snapshot: { form, totals: { lines: [] } } } as unknown as Detail;
+  for (const kind of ["QUOTE", "ORDER", "BILL"] as const) {
+    expect(copyForm(quote, kind, true)).toMatchObject({ customerId: 42, sourceId: 7, saveCustomer: false });
+  }
+  expect(copyForm({ ...quote, customerId: null }, "BILL", true).customerId).toBeUndefined();
+  expect(form).not.toHaveProperty("customerId");
 });

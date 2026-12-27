@@ -48,6 +48,15 @@ export async function settings(db: Tx) {
 }
 
 export async function products(tx: Tx, godownId: number, ids?: number[], search = ""): Promise<Item[]> {
+  const terms = ids ? [] : search.trim().split(/\s+/).filter(Boolean).slice(0, 8);
+  // Catalogue imports often store only a manufacturer's code on the variant.
+  // A name is searchable only for the matching brand and code.
+  const namedColours = terms.length
+    ? await tx.brandColour.findMany({
+        where: { OR: terms.map((term) => ({ name: { contains: term, mode: "insensitive" as const } })) },
+        select: { brandId: true, code: true, name: true },
+      })
+    : [];
   const rows = await tx.productVariant.findMany({
     where: {
       isActive: true,
@@ -55,31 +64,41 @@ export async function products(tx: Tx, godownId: number, ids?: number[], search 
       ...(ids
         ? { id: { in: ids } }
         : {
-            AND: search
-              .split(/\s+/)
-              .slice(0, 8)
-              .filter(Boolean)
-              .map((term) => {
-                const like = { contains: term, mode: "insensitive" as const };
-                return {
-                  OR: [
-                    { sku: like },
-                    { size: like },
-                    { colour: like },
-                    { colourCode: like },
-                    {
-                      product: {
-                        OR: [
-                          { name: like },
-                          { modelCode: like },
-                          { brand: { name: like } },
-                          { category: { name: like } },
-                        ],
-                      },
+            AND: terms.map((term) => {
+              const like = { contains: term, mode: "insensitive" as const };
+              // A short search can match many shades. Use one condition per brand.
+              const codesByBrand = new Map<number, string[]>();
+              const lower = term.toLowerCase();
+              for (const c of namedColours) {
+                if (!c.name?.toLowerCase().includes(lower)) continue;
+                const codes = codesByBrand.get(c.brandId);
+                if (codes) codes.push(c.code);
+                else codesByBrand.set(c.brandId, [c.code]);
+              }
+              return {
+                OR: [
+                  { sku: like },
+                  { size: like },
+                  { colour: like },
+                  { colourCode: like },
+                  ...Array.from(codesByBrand, ([brandId, codes]) => ({
+                    product: { brandId },
+                    colourCode: { in: codes },
+                    OR: [{ colour: null }, { colour: "" }],
+                  })),
+                  {
+                    product: {
+                      OR: [
+                        { name: like },
+                        { modelCode: like },
+                        { brand: { name: like } },
+                        { category: { name: like } },
+                      ],
                     },
-                  ],
-                };
-              }),
+                  },
+                ],
+              };
+            }),
           }),
     },
     orderBy: { id: "asc" },
@@ -90,15 +109,26 @@ export async function products(tx: Tx, godownId: number, ids?: number[], search 
       size: true,
       colour: true,
       colourCode: true,
+      swatchHex: true,
       listPrice: true,
       product: {
         select: {
           name: true,
           modelCode: true,
-          brand: { select: { name: true } },
+          brand: { select: { id: true, name: true } },
           images: {
-            where: { approvalStatus: "APPROVED", kind: "PHOTO" },
-            select: { variantId: true, id: true },
+            where: {
+              approvalStatus: "APPROVED",
+              OR: [
+                { kind: "PHOTO" },
+                { kind: "COLOUR_SAMPLE", sourceImportImageId: null },
+                {
+                  kind: "COLOUR_SAMPLE",
+                  sourceImportImage: { reviewStatus: "APPROVED", rightsStatus: "VERIFIED" },
+                },
+              ],
+            },
+            select: { variantId: true, id: true, kind: true },
             orderBy: { isPrimary: "desc" },
           },
         },
@@ -110,9 +140,36 @@ export async function products(tx: Tx, godownId: number, ids?: number[], search 
       },
     },
   });
+  const codes = [...new Set(rows.flatMap((v) => (v.colourCode ? [v.colourCode] : [])))];
+  const palette = codes.length
+    ? await tx.brandColour.findMany({
+        where: { brandId: { in: [...new Set(rows.map((v) => v.product.brand.id))] }, code: { in: codes } },
+        select: {
+          id: true,
+          brandId: true,
+          code: true,
+          name: true,
+          swatchHex: true,
+          swatchImage: { select: { reviewStatus: true, rightsStatus: true } },
+        },
+      })
+    : [];
+  const byCode = new Map(palette.map((c) => [c.brandId + "/" + c.code, c]));
   return rows.map((v) => {
     const p = v.product,
       l = v.stockLevels[0];
+    const match = v.colourCode ? byCode.get(p.brand.id + "/" + v.colourCode) : undefined;
+    const known =
+      match && (!v.colour || v.colour.toLowerCase() === match.name?.toLowerCase()) ? match : undefined;
+    const name = v.colour || known?.name || null;
+    const sampleImageId =
+      p.images.find((i) => i.kind === "COLOUR_SAMPLE" && i.variantId === v.id)?.id ?? null;
+    const library =
+      known?.swatchImage?.reviewStatus === "APPROVED" && known.swatchImage.rightsStatus === "VERIFIED"
+        ? { brandId: p.brand.id, id: known.id }
+        : null;
+    const hex = v.swatchHex || known?.swatchHex || null;
+    const photos = p.images.filter((i) => i.kind === "PHOTO");
     return {
       id: v.id,
       physicalQty: l?.quantity ?? 0,
@@ -126,10 +183,14 @@ export async function products(tx: Tx, godownId: number, ids?: number[], search 
       ].join("/"),
       name: p.name,
       model: [p.brand.name, p.modelCode].filter(Boolean).join(" · "),
-      option: [v.colour, v.colourCode, v.size].filter(Boolean).join(" · "),
+      option: [name, v.colourCode, v.size].filter(Boolean).join(" · "),
+      swatch:
+        name || v.colourCode || sampleImageId || hex || library
+          ? { name, code: v.colourCode, sampleImageId, library, hex }
+          : null,
       sku: v.sku,
       price: v.listPrice?.toFixed(2) ?? null,
-      imageId: (p.images.find((i) => i.variantId === v.id) ?? p.images.find((i) => !i.variantId))?.id ?? null,
+      imageId: (photos.find((i) => i.variantId === v.id) ?? photos.find((i) => !i.variantId))?.id ?? null,
       available: l ? l.quantity - l.reserved : 0,
     };
   });
