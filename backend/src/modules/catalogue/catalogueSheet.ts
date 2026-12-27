@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { Prisma } from "../../generated/prisma/client.js";
 import { AppError } from "../../errors.js";
 import { normal } from "../spreadsheets.js";
@@ -40,7 +41,14 @@ function read(row: TabularRow) {
   }
   return fields;
 }
-type Variant = { sku?: string; size?: string; colour?: string; colourCode?: string; swatchHex?: string; listPrice?: string };
+type Variant = {
+  sku?: string;
+  size?: string;
+  colour?: string;
+  colourCode?: string;
+  swatchHex?: string;
+  listPrice?: string;
+};
 export type Proposal = {
   name: string;
   brand: string;
@@ -52,21 +60,34 @@ export type Proposal = {
   variants: Variant[];
 };
 const key = (...parts: (string | null | undefined)[]) => JSON.stringify(parts.map(normal));
-export async function catalogueIndex(db: Prisma.TransactionClient, proposals: Proposal[]) {
-  // Only load detailed records that could match this batch. Keep the same
-  // trimmed case-insensitive comparisons, including global SKU conflicts.
+export const updateChoices = z.object({
+  targetProductId: z.number().int().positive().max(2147483647).optional(),
+  overwrite: z
+    .array(z.enum(["name", "category", "series", "description", "specifications", "modelCode", "variants"]))
+    .default([]),
+  assignOption: z.number().int().min(-1).max(99).optional(),
+});
+export type UpdateChoices = z.infer<typeof updateChoices>;
+const identity = (value?: string | null) => normal(value).replace(/[\s._/-]+/g, "");
+class AmbiguousProduct extends AppError {}
+const detailFields = ["colour", "colourCode", "size", "swatchHex"] as const;
+
+export async function catalogueIndex(
+  db: Prisma.TransactionClient,
+  proposals: Proposal[],
+  targets: number[] = [],
+) {
   const keys = (values: (string | undefined | null)[]) => [...new Set(values.map(normal).filter(Boolean))];
-  const names = keys(proposals.map(p => p.name));
-  const codes = keys(proposals.map(p => p.modelCode));
-  const skuKeys = keys(proposals.flatMap(p => p.variants?.map(v => v.sku) ?? []));
+  const labels = keys(proposals.flatMap((p) => [identity(p.name), identity(p.modelCode)]));
+  const skuKeys = keys(proposals.flatMap((p) => p.variants?.map((v) => v.sku) ?? []));
   const candidates = await db.$queryRaw<{ id: number }[]>`
-    SELECT id FROM products WHERE lower(trim(name)) = ANY(${names}::text[])
-      OR lower(trim("modelCode")) = ANY(${codes}::text[])
+    SELECT id FROM products WHERE regexp_replace(lower(name),'[[:space:]._/-]+','','g') = ANY(${labels}::text[])
+      OR regexp_replace(lower("modelCode"),'[[:space:]._/-]+','','g') = ANY(${labels}::text[])
     UNION SELECT "productId" FROM product_variants WHERE lower(trim(sku)) = ANY(${skuKeys}::text[])`;
   const brands = await db.brand.findMany({ select: { id: true, name: true } });
   const categories = await db.category.findMany({ select: { id: true, name: true } });
   const products = await db.product.findMany({
-    where: { id: { in: candidates.map(c => c.id) } },
+    where: { id: { in: [...targets, ...candidates.map((c) => c.id)] } },
     select: {
       id: true,
       name: true,
@@ -79,70 +100,235 @@ export async function catalogueIndex(db: Prisma.TransactionClient, proposals: Pr
       specifications: true,
       updatedAt: true,
       variants: {
-        select: { id: true, sku: true, colour: true, colourCode: true, size: true, isActive: true },
+        orderBy: { id: "asc" },
+        select: {
+          id: true,
+          sku: true,
+          colour: true,
+          colourCode: true,
+          size: true,
+          swatchHex: true,
+          isActive: true,
+          updatedAt: true,
+          purchaseInvoiceLines: { select: { id: true }, take: 1 },
+        },
       },
     },
   });
-  const byCode = new Map(
-    products.filter((p) => p.modelCode).map((p) => [key(String(p.brandId), p.modelCode), p]),
-  );
-  const byName = new Map<string, typeof products>();
+  const categoryNames = new Map(categories.map((c) => [c.id, c.name]));
+  const byId = new Map(products.map((p) => [p.id, p]));
+  const byName = new Map<string, typeof products>(),
+    byCode = new Map<string, typeof products>();
+  const skus = new Map<string, { productId: number; variantId: number }>();
+  const invoiceItems = new Set<number>();
   for (const p of products) {
-    const nameKey = key(String(p.brandId), String(p.categoryId), p.name);
-    const matches = byName.get(nameKey) ?? [];
-    matches.push(p);
-    byName.set(nameKey, matches);
+    for (const [map, value] of [
+      [byName, p.name],
+      [byCode, p.modelCode],
+    ] as const) {
+      if (!identity(value)) continue;
+      const k = key(String(p.brandId), identity(value));
+      const list = map.get(k) ?? [];
+      list.push(p);
+      map.set(k, list);
+    }
+    for (const v of p.variants) {
+      skus.set(normal(v.sku), { productId: p.id, variantId: v.id });
+      if (v.purchaseInvoiceLines.length) invoiceItems.add(p.id);
+    }
   }
-  const skus = new Map(products.flatMap((p) => p.variants.map((v) => [normal(v.sku), v] as const)));
-  const brandIds = new Map(brands.map((b) => [normal(b.name), b.id]));
   const categoryIds = new Map(categories.map((b) => [normal(b.name), b.id]));
-  return (p: Proposal) => {
-    const brandId = brandIds.get(normal(p.brand)),
+  return (p: Proposal, options: Partial<UpdateChoices> = {}) => {
+    const matchingBrands = brands.filter((b) => normal(b.name) === normal(p.brand));
+    if (matchingBrands.length > 1) throw new AppError("Several brands match. Check the brand name.");
+    const brandId = matchingBrands[0]?.id,
       categoryId = categoryIds.get(normal(p.category));
-    const named = (byName.get(key(String(brandId), String(categoryId), p.name)) ?? []).filter(
-      (product) => !p.modelCode || !product.modelCode || normal(product.modelCode) === normal(p.modelCode),
+    const brandKey = (label?: string) => key(String(brandId), identity(label));
+    const coded = p.modelCode ? (byCode.get(brandKey(p.modelCode)) ?? []) : [];
+    const sameName = byName.get(brandKey(p.name)) ?? [];
+    // A bill can contain just the manufacturer's model number as the item name.
+    const onBill = [
+      ...(p.modelCode ? (byName.get(brandKey(p.modelCode)) ?? []) : []),
+      ...(byCode.get(brandKey(p.name)) ?? []),
+    ].filter((x) => invoiceItems.has(x.id));
+    const named = [...new Set([...sameName, ...onBill])].filter(
+      (x) =>
+        (!p.modelCode || !x.modelCode || identity(p.modelCode) === identity(x.modelCode)) &&
+        (x.categoryId === categoryId ||
+          invoiceItems.has(x.id) ||
+          normal(categoryNames.get(x.categoryId)) === "uncategorised" ||
+          normal(p.category) === "uncategorised"),
     );
-    const coded = p.modelCode ? byCode.get(key(String(brandId), p.modelCode)) : undefined;
-    if (!coded && named.length > 1)
-      throw new AppError("Several products have this name. Supply the model code.");
-    const product = coded ?? named[0];
+    const skuTargets = new Set(
+      p.variants.flatMap((v) => {
+        const sku = skus.get(normal(v.sku));
+        return sku ? [sku.productId] : [];
+      }),
+    );
+    if (coded.length > 1 || skuTargets.size > 1)
+      throw new AppError("Conflicting model codes or SKUs. Check the catalogue.");
+    const skuProduct = byId.get([...skuTargets][0] ?? 0);
+    const direct = coded[0] ?? skuProduct;
+    if (!direct && named.length > 1 && !options.targetProductId)
+      throw new AmbiguousProduct(
+        "Several products have this name. Supply the model code or choose the product.",
+      );
+    const product = options.targetProductId ? byId.get(options.targetProductId) : (direct ?? named[0]);
+    if (options.targetProductId && !product) throw new AppError("The selected product no longer exists.");
     if (
       product &&
       (!product.isActive ||
-        product.categoryId !== categoryId ||
-        (normal(product.name) !== normal(p.name) && normal(p.name) !== normal(p.modelCode)) ||
-        (p.modelCode && product.modelCode && normal(p.modelCode) !== normal(product.modelCode)))
-    ) {
+        product.brandId !== brandId ||
+        (coded.length && product !== coded[0]) ||
+        (skuProduct && product !== skuProduct) ||
+        (p.modelCode && product.modelCode && identity(p.modelCode) !== identity(product.modelCode)) ||
+        (named.length && !named.includes(product) && !coded.length))
+    )
       throw new AppError("Conflicting or inactive product. Check name, brand, category and model code.");
+
+    const changes: Record<string, Prisma.JsonValue> = {};
+    const onInvoice = !!product && invoiceItems.has(product.id);
+    if (product) {
+      for (const field of [
+        "name",
+        "category",
+        "modelCode",
+        "description",
+        "series",
+        "specifications",
+      ] as const) {
+        const value = p[field];
+        if (
+          !value?.length ||
+          (field === "category" && normal(p.category) === "uncategorised") ||
+          (field === "name" && normal(p.name) === normal(p.modelCode))
+        )
+          continue;
+        const old = field === "category" ? categoryNames.get(product.categoryId) : product[field];
+        const same =
+          field === "specifications"
+            ? Array.isArray(old) &&
+              old.length === p.specifications.length &&
+              p.specifications.every((v, i) => JSON.stringify(old[i]) === JSON.stringify(v))
+            : typeof old === "string" && normal(old) === normal(String(value));
+        if (!same) changes[field] = old ?? null;
+      }
     }
     const additions: Variant[] = [];
-    const options = new Set<string>();
-    for (const v of p.variants) {
+    const used = new Set<number>();
+    const variantChanges: {
+      id: number;
+      sku: string;
+      index: number;
+      fields: Variant;
+      before: Record<string, string | null>;
+    }[] = [];
+    const variants = product?.variants ?? [];
+    // Never guess which counted option a newly listed colour belongs to.
+    const unlabelled = variants.filter(
+      (v) =>
+        v.isActive &&
+        !v.colour &&
+        !v.colourCode &&
+        v.purchaseInvoiceLines.length &&
+        !p.variants.some((row) => normal(row.sku) === normal(v.sku)),
+    );
+    const blank = unlabelled.length === 1 ? unlabelled[0] : undefined;
+    const assignable: number[] = [];
+    const seen = new Set<string>();
+    for (const [index, v] of p.variants.entries()) {
       const option = optionKey(v);
-      const sku = v.sku && skus.get(normal(v.sku));
       const hasOption = !!(v.colour || v.colourCode || v.size);
-      const same = product?.variants.find((other) => optionKey(other) === option);
-      if (sku) {
-        if (
-          !sku.isActive ||
-          !product?.variants.some((other) => other.id === sku.id) ||
-          (hasOption && sku.id !== same?.id)
-        )
-          throw new AppError("SKU " + v.sku + " belongs to another model, option or inactive variant");
+      const sku = skus.get(normal(v.sku));
+      const exact = variants.find((other) => optionKey(other) === option);
+      const similar = hasOption
+        ? variants.filter(
+            (other) =>
+              (!v.size || !other.size || normal(other.size) === normal(v.size)) &&
+              ((v.colour && normal(v.colour) === normal(other.colour)) ||
+                (v.colourCode && normal(v.colourCode) === normal(other.colourCode)) ||
+                (!v.colour && !v.colourCode && v.size && normal(v.size) === normal(other.size))),
+          )
+        : [];
+      let existing = sku ? variants.find((other) => other.id === sku.variantId) : exact;
+      if (!existing && similar.length > 1)
+        throw new AppError("Several variants match. Check the SKU, colour and size.");
+      existing ??= similar[0];
+      if (!existing && !hasOption && variants.length && !v.sku) continue;
+      if (!existing && hasOption && unlabelled.length > 1)
+        throw new AppError("Several unlabelled variants. Use the existing SKU to identify the correct one.");
+      if (
+        !existing &&
+        blank &&
+        hasOption &&
+        (!blank.size || !v.size || normal(v.size) === normal(blank.size))
+      ) {
+        assignable.push(index);
+        if (options.assignOption === index) existing = blank;
+      }
+      if (existing) {
+        if (!existing.isActive || used.has(existing.id) || (hasOption && exact && existing !== exact))
+          throw new AppError("Conflicting or inactive variant. Check the SKU, colour and size.");
+        if (v.sku && !sku && !existing.purchaseInvoiceLines.length)
+          throw new AppError("Duplicate colour and size. Check the SKU.");
+        const fields: Variant = {},
+          before: Record<string, string | null> = {};
+        for (const field of detailFields) {
+          const incoming = v[field],
+            old = existing[field];
+          if (!incoming || normal(old) === normal(incoming)) continue;
+          if (old && field !== "swatchHex")
+            throw new AppError("Conflicting colour or size for " + existing.sku + ". Check the variant.");
+          fields[field] = incoming;
+          before[field] = old;
+        }
+        if (Object.keys(fields).length)
+          variantChanges.push({ id: existing.id, sku: existing.sku, index, fields, before });
+        if (seen.has(optionKey({ ...existing, ...fields })))
+          throw new AppError("Duplicate colour and size. Check the SKU.");
+        seen.add(optionKey({ ...existing, ...fields }));
+        used.add(existing.id);
         continue;
       }
-      if (same && !same.isActive) throw new AppError("Reactivate this variant in Products first");
-      if (!v.sku && (same || (!hasOption && product?.variants.length))) continue;
-      if (same || options.has(option)) throw new AppError("Duplicate colour and size. Check the SKU.");
-      options.add(option);
+      if (seen.has(option)) throw new AppError("Duplicate colour and size. Check the SKU.");
+      seen.add(option);
       additions.push(v);
     }
+    if (
+      options.assignOption != null &&
+      ((options.assignOption >= 0 && !assignable.includes(options.assignOption)) || !assignable.length)
+    )
+      throw new AppError("Check which option matches the unlabelled stock.");
+    const assignment =
+      blank && assignable.length && (!used.has(blank.id) || (options.assignOption ?? -1) >= 0)
+        ? { sku: blank.sku, choices: assignable }
+        : null;
+    const requiresReview = !!(
+      Object.keys(changes).length ||
+      variantChanges.length ||
+      assignment ||
+      options.targetProductId
+    );
+    const review = {
+      changes,
+      variantChanges,
+      assignment,
+      requiresReview,
+      onInvoice,
+      currentName: product?.name ?? null,
+      currentVersion: product?.updatedAt.toISOString() ?? null,
+      variantVersion: product?.variants.map((v) => v.id + ":" + v.updatedAt.getTime()).join(",") ?? null,
+      ...(options.targetProductId && { targetProductId: options.targetProductId }),
+      ...(options.assignOption != null && { assignOption: options.assignOption }),
+      overwrite: options.overwrite ?? [],
+    };
     return {
       brandId: brandId ?? null,
       categoryId: categoryId ?? null,
       productId: product?.id ?? null,
       additions,
       product,
+      review,
     };
   };
 }
@@ -211,16 +397,22 @@ export async function planCatalogue(db: Prisma.TransactionClient, rows: TabularR
     if (Object.keys(variant).length) data.variants.push(variant);
   }
   const targets = new Set<number>();
-  const match = await catalogueIndex(db, [...groups.values()].map(g => g.data));
+  const match = await catalogueIndex(
+    db,
+    [...groups.values()].map((g) => g.data),
+  );
   return [...groups.values()].map(({ data, rows, errors }) => {
     if (!data.variants.length) data.variants.push({});
     const parsed = createProductSchema.safeParse({ ...data, brandId: 1, categoryId: 1 });
     if (!parsed.success) errors.push(...parsed.error.issues.map((i) => i.path.join(" ") + ": " + i.message));
-    let info;
+    let info,
+      canLink = false;
     try {
       info = match(data);
     } catch (e) {
-      errors.push((e as Error).message);
+      if (!(e instanceof AppError)) throw e;
+      canLink = !errors.length && e instanceof AmbiguousProduct;
+      errors.push(e.message);
     }
     if (info?.productId) {
       if (targets.has(info.productId))
@@ -232,6 +424,8 @@ export async function planCatalogue(db: Prisma.TransactionClient, rows: TabularR
       sourceRows: rows.map((r) => r.values),
       extractedData: data,
       matchInfo: {
+        ...info?.review,
+        ...(canLink && { canLink }),
         productId: info?.productId ?? null,
         newVariants: info?.additions.length ?? 0,
         newBrand: !info?.brandId,

@@ -60,6 +60,7 @@ model Product {
 }
 
 model ProductVariant {
+  salesLines SalesLine[]
   id             Int      @id @default(autoincrement())
   productId      Int
   sku            String   @unique
@@ -120,6 +121,9 @@ enum ManufacturerAvailability {
 }
 
 model Godown {
+  sales SalesDocument[]
+  salesDrafts SalesDraft[]
+  customers Customer[]
   stockImports StockImport[]
   id        Int      @id @default(autoincrement())
   name      String   @unique
@@ -176,6 +180,7 @@ model StockImport {
 }
 
 model StockLevel {
+  reserved Int @default(0)
   countedAt DateTime?
   variantId Int
   godownId  Int
@@ -241,6 +246,9 @@ enum StockDiscrepancyReason {
 }
 
 model StockRequest {
+  salesLineId Int?
+  salesLine SalesLine? @relation(fields:[salesLineId],references:[id],onDelete:Restrict)
+  @@index([salesLineId])
   id                Int                     @id @default(autoincrement())
   type              StockRequestType
   source            StockRequestSource      @default(MANUAL)
@@ -796,6 +804,12 @@ model Role {
 }
 
 model User {
+  activityEntries ActivityEntry[]
+  sales SalesDocument[]
+  salesEvents SalesEvent[]
+  salesDrafts SalesDraft[]
+  salesSettings SalesSettings[]
+  customers Customer[]
   stockUploads StockImport[] @relation("StockUpload")
   stockApprovals StockImport[] @relation("StockApproval")
   id                 Int      @id @default(autoincrement())
@@ -832,4 +846,140 @@ model User {
 
   @@index([roleId])
   @@map("users")
+}
+
+// Sales documents keep the original customer, prices and business details at issue.
+model Customer {
+  id Int @id @default(autoincrement())
+  name String
+  type String
+  phone String?
+  address String
+  business String
+  gstin String
+  godownId Int
+  createdById Int
+  createdAt DateTime @default(now())
+  creator User @relation(fields:[createdById], references:[id])
+  godown Godown @relation(fields:[godownId], references:[id])
+  documents SalesDocument[]
+  @@unique([godownId,phone])
+  @@index([godownId,name])
+  @@map("customers")
+}
+
+model SalesSettings {
+  id Int @id @default(autoincrement())
+  data Json
+  createdAt DateTime @default(now())
+  userId Int
+  user User @relation(fields:[userId],references:[id])
+  @@map("sales_settings")
+}
+
+model SalesDraft {
+  id String @id
+  userId Int
+  godownId Int
+  kind String
+  data Json
+  updatedAt DateTime @updatedAt
+  godown Godown @relation(fields:[godownId],references:[id])
+  user User @relation(fields:[userId],references:[id])
+  @@index([userId,updatedAt])
+  @@map("sales_drafts")
+}
+
+model SalesCounter {
+  series String @id
+  value Int
+  @@map("sales_counters")
+}
+
+model SalesDocument {
+  id Int @id @default(autoincrement())
+  number String @unique
+  kind String
+  status String
+  delivery String
+  issuedAt DateTime @default(now())
+  validUntil String?
+  godownId Int
+  createdById Int
+  customerId Int?
+  sourceId Int? @unique
+  snapshot Json
+  total Decimal @db.Decimal(14,2)
+  paid Decimal @default(0) @db.Decimal(14,2)
+  balance Decimal @default(0) @db.Decimal(14,2)
+  refunded Decimal @default(0) @db.Decimal(14,2)
+  credit Decimal @default(0) @db.Decimal(14,2)
+  godown Godown @relation(fields:[godownId],references:[id])
+  creator User @relation(fields:[createdById],references:[id])
+  customer Customer? @relation(fields:[customerId],references:[id],onDelete:Restrict)
+  source SalesDocument? @relation("SalesSource",fields:[sourceId],references:[id],onDelete:Restrict)
+  successor SalesDocument? @relation("SalesSource")
+  lines SalesLine[]
+  events SalesEvent[]
+  @@index([godownId,kind,issuedAt])
+  @@index([customerId,issuedAt])
+  @@index([createdById,issuedAt])
+  @@index([kind,issuedAt])
+  @@map("sales_documents")
+}
+
+model SalesLine {
+  untracked Int @default(0)
+  tracking String @default("TRACKED")
+  reconciledAt DateTime?
+  id Int @id @default(autoincrement())
+  documentId Int
+  variantId Int?
+  quantity Int
+  rate Decimal @db.Decimal(12,2)
+  reserved Int @default(0)
+  dispatched Int @default(0)
+  delivered Int @default(0)
+  variant ProductVariant? @relation(fields:[variantId],references:[id],onDelete:Restrict)
+  document SalesDocument @relation(fields:[documentId], references:[id])
+  returns StockRequest[]
+  @@unique([documentId,variantId])
+  @@index([variantId])
+  @@map("sales_lines")
+}
+
+model SalesEvent {
+  id Int @id @default(autoincrement())
+  documentId Int
+  userId Int
+  action String
+  createdAt DateTime @default(now())
+  requestKey String? @unique
+  fingerprint String?
+  amount Decimal? @db.Decimal(14,2)
+  method String?
+  reference String? @unique
+  balance Decimal @db.Decimal(14,2)
+  details Json
+  user User @relation(fields:[userId], references:[id])
+  document SalesDocument @relation(fields:[documentId],references:[id])
+  @@index([documentId,createdAt])
+  @@index([createdAt,userId])
+  @@map("sales_events")
+}
+
+// Account and setup changes without a sales document. Financial actions stay in SalesEvent.
+model ActivityEntry {
+  id         Int      @id @default(autoincrement())
+  createdAt  DateTime @default(now())
+  userId     Int
+  actorName  String
+  actorRole  String
+  action     String
+  targetId   Int
+  details    Json
+  user       User     @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([createdAt, userId])
+  @@map("activity_entries")
 }

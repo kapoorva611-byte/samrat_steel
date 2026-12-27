@@ -4,7 +4,7 @@ import { prisma } from "../db.js";
 import { PERMISSIONS } from "../auth/permissions.js";
 import { INITIAL_PASSWORD_LENGTH } from "../auth/password.js";
 
-const BILLING_STAFF_PERMISSIONS = ["catalogue.view", "stock.view", "returns.record"];
+const BILLING_STAFF_PERMISSIONS = ["catalogue.view", "stock.view", "sales.use", "returns.record"];
 const GODOWN_MANAGER_PERMISSIONS = [...BILLING_STAFF_PERMISSIONS, "stock.request", "stock.transfer"];
 
 async function main() {

@@ -73,7 +73,7 @@ function assertCanEnterCosts(user: NonNullable<Express.Request["user"]>, incomin
   }
 }
 
-async function assertProductIsNew(
+export async function assertProductIsNew(
   brandId: number,
   categoryId: number,
   name: string,
@@ -209,7 +209,7 @@ productsRouter.get("/", requirePermission("catalogue.view"), async (req, res) =>
     throw new AppError("Stock access required", 403);
   const allowed = stock ? await visibleGodownIds(req.user!) : [];
   const scope = { godown: { isActive: true }, ...(allowed && { godownId: { in: allowed } }) };
-  const positive = { ...scope, quantity: { gt: 0 } };
+  const positive = { ...scope, quantity: { gt: prisma.stockLevel.fields.reserved } };
   const counted: Prisma.ProductVariantWhereInput = {
     OR: [
       { stockLevels: { some: { ...scope, OR: [{ quantity: { gt: 0 } }, { countedAt: { not: null } }] } } },
@@ -267,7 +267,7 @@ productsRouter.get("/", requirePermission("catalogue.view"), async (req, res) =>
           orderBy: { id: "asc" },
           ...(stock && {
             include: {
-              stockLevels: { where: scope, select: { quantity: true, countedAt: true } },
+              stockLevels: { where: scope, select: { reserved:true, quantity: true, countedAt: true } },
               stockMovements: { where: scope, select: { id: true }, take: 1 },
             },
           }),
@@ -294,7 +294,7 @@ productsRouter.get("/", requirePermission("catalogue.view"), async (req, res) =>
           ...p,
           variants: p.variants.map((v) => {
             const { stockLevels, stockMovements, ...variant } = v as typeof v & {
-              stockLevels: { quantity: number; countedAt: Date | null }[];
+              stockLevels: { reserved:number; quantity: number; countedAt: Date | null }[];
               stockMovements: { id: number }[];
             };
             const sample = v.colourCode ? byBrand.get(p.brandId + "/" + v.colourCode) : undefined;
@@ -306,7 +306,7 @@ productsRouter.get("/", requirePermission("catalogue.view"), async (req, res) =>
                   libraryName: sample.name,
                 }),
               ...(stock && {
-                total: stockLevels.reduce((n, l) => n + l.quantity, 0),
+                total: stockLevels.reduce((n, l) => n + l.quantity - l.reserved, 0),
                 counted: stockLevels.some((l) => l.countedAt || l.quantity > 0) || stockMovements.length > 0,
               }),
             };

@@ -68,9 +68,9 @@ pdfReviewRouter.post("/:id/verify-all", validateBody(z.object({
     for (const row of rows) {
       if (row.status !== "PENDING" || row.error || !selected.has(row.id) ||
           selected.get(row.id) !== (row.reviewedAt?.toISOString() ?? null)) continue;
-      const old = row.matchInfo as { page: number; productId: number | null; newVariants: number; overwrite?: string[] };
+      const old = row.matchInfo as { page: number; productId: number | null; newVariants: number; requiresReview?: boolean; overwrite?: string[] };
       const model = data(row);
-      if (old.overwrite?.length || model.brand !== (batch!.pdfProgress as unknown as Progress).brand ||
+      if (old.requiresReview || old.overwrite?.length || model.brand !== (batch!.pdfProgress as unknown as Progress).brand ||
           rows.some((other) => other.id !== row.id && sameModel(model, data(other)))) continue;
       const plan = planPdf(match, model, old.page, "");
       if (plan.status !== "APPROVED" || plan.matchInfo.productId !== old.productId ||
@@ -89,7 +89,7 @@ pdfReviewRouter.post("/:id/verify-all", validateBody(z.object({
 pdfReviewRouter.patch("/:id/rows/:rowId", validateBody(pdfReview), async (req, res) => {
   const importId = id(req.params.id),
     rowId = id(req.params.rowId);
-  const { data, overwrite, verify } = pdfReview.parse(req.body);
+  const { data, verify, ...options } = pdfReview.parse(req.body);
   const result = await prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM catalogue_imports WHERE id=${importId} FOR UPDATE`;
     const batch = await tx.catalogueImport.findUnique({ where: { id: importId } });
@@ -103,9 +103,16 @@ pdfReviewRouter.patch("/:id/rows/:rowId", validateBody(pdfReview), async (req, r
       brand: progress.brand,
       variants: data.variants.map((v) => Object.fromEntries(Object.entries(v).filter(([, val]) => val))),
     };
-    const plan = planPdf(await catalogueIndex(tx, [clean]), clean, page, "", overwrite);
+    const plan = planPdf(await catalogueIndex(tx, [clean], options.targetProductId ? [options.targetProductId] : []), clean, page, "", options);
     if (verify) {
       if (plan.error) throw new AppError(plan.error);
+      if(plan.matchInfo.assignment && options.assignOption==null)
+        throw new AppError("Choose how to handle the unlabelled stock.");
+      const prior = row.matchInfo as {productId?:number;currentVersion?:string;variantVersion?:string};
+      if((prior.productId && !plan.matchInfo.productId) || (plan.matchInfo.productId && (prior.productId!==plan.matchInfo.productId ||
+         (prior.currentVersion && prior.currentVersion!==plan.matchInfo.currentVersion) ||
+         (prior.variantVersion && prior.variantVersion!==plan.matchInfo.variantVersion))))
+        throw new AppError("Save a draft and review the matched product first.",409);
       const other = await tx.catalogueImportRow.findMany({
         where: { importId, id: { not: rowId }, status: { in: ["APPROVED", "IMPORTED"] } },
         select: { extractedData: true, reviewedData: true },

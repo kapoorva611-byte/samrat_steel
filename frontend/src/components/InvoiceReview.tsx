@@ -1,3 +1,4 @@
+import { newItems, withBrand } from "../invoiceBrand";
 import { validRupees } from "../format";
 import { InvoiceAmounts } from "./InvoiceAmounts";
 import { useText } from "../language";
@@ -24,6 +25,7 @@ export default function InvoiceReview({
   suppliers,
   change,
   edit,
+  editMany,
   add,
   create,
   busy,
@@ -35,6 +37,7 @@ export default function InvoiceReview({
   suppliers: Supplier[];
   change: (patch: Partial<InvoiceImport>) => void;
   edit: (id: number, patch: Partial<ImportLine>) => void;
+  editMany: (changes: Map<number, Partial<ImportLine>>) => void;
   add: () => void;
   create: (input: Omit<Supplier, "id">, done: () => void) => void;
   busy: boolean;
@@ -47,7 +50,11 @@ export default function InvoiceReview({
   const [verified, setVerified] = useState(false);
   const [newSupplier, setNewSupplier] = useState(false);
   const { can, canPrice } = useAuth();
-  const [sharedBrand, setBrand] = useState("");
+  const unmatched = newItems(batch.lines);
+  const brandsOnBill = new Set(unmatched.map(l => l.reviewedData?.newModel?.brand.trim()).filter(Boolean));
+  const [sharedBrand, setBrand] = useState(() => brandsOnBill.size === 1 ? [...brandsOnBill][0]! : "");
+  const [applied, setApplied] = useState(false);
+  const otherBrands = [...brandsOnBill].some(b => b?.toLowerCase() !== sharedBrand.trim().toLowerCase());
   const [sharedCategory, setCategory] = useState("");
   const brands = useBrands();
   const categories = useCategories();
@@ -60,22 +67,15 @@ export default function InvoiceReview({
     (batch.extractedHeader?.document ? "?attachment=1" : "");
   const [exceptions, setExceptions] = useState(false);
   const stock = batch.lines.filter((l) => !l.reviewedData?.skipped && l.lineType === "STOCK");
-  const unmatched = stock.filter((l) => !l.variantId && !l.reviewedData?.newModel);
   function propose(line: ImportLine) {
-    const newModel = {
-      name: line.description || line.supplierProductCode || "",
-      brand: sharedBrand.trim(),
-      category: sharedCategory.trim(),
-      modelCode: "",
-      colour: "",
-      size: "",
-    };
-    rowChange(line.id, {
-      reviewedData: { ...line.reviewedData, newModel },
-      matchClass: "UNMATCHED",
-      variantId: null,
-      variant: null,
-    });
+    rowChange(line.id, withBrand(line, sharedBrand, sharedCategory));
+  }
+  function applyBrand(replace = false) {
+    if (replace && !window.confirm(tr("Replace the brands you entered on all new models?"))) return;
+    setVerified(false);
+    setExceptions(false);
+    editMany(new Map(unmatched.map(line => [line.id, withBrand(line, sharedBrand, sharedCategory, replace)])));
+    setApplied(true);
   }
   const missing = stock.filter(
     (l) =>
@@ -147,6 +147,7 @@ export default function InvoiceReview({
   function rowChange(id: number, patch: Partial<ImportLine>) {
     setVerified(false);
     if (patch.reviewedData) {
+      setApplied(false);
       const previous = batch.lines.find((l) => l.id === id)?.reviewedData;
       patch.reviewedData = { ...previous, ...patch.reviewedData };
     }
@@ -360,11 +361,11 @@ export default function InvoiceReview({
                 <option key={c.id} value={c.name} />
               ))}
             </datalist>
-            {unmatched.length > 1 && (
-              <details className="mb-3 rounded-lg border border-gray-200 px-3">
-                <summary className="cursor-pointer py-3 font-semibold text-green-800">
-                  {tr("Add several new models")} ({unmatched.length})
-                </summary>
+            {unmatched.length > 0 && (
+              <div className="mb-3 rounded-lg border border-green-200 bg-green-50 p-3">
+                <h3 className="mb-1 font-semibold text-green-800">
+                  {tr("One brand for new items")} ({unmatched.length})
+                </h3>
                 <p className="mt-1 text-sm text-gray-600">
                   {tr("Check the names first. Models are created after count approval.")}
                 </p>
@@ -375,7 +376,7 @@ export default function InvoiceReview({
                       className={inputClass}
                       maxLength={100}
                       value={sharedBrand}
-                      onChange={(e) => setBrand(e.target.value)}
+                      onChange={(e) => {setBrand(e.target.value); setApplied(false);}}
                     />
                   </Field>
                   <Field label="Category (optional)">
@@ -384,21 +385,23 @@ export default function InvoiceReview({
                       className={inputClass}
                       maxLength={100}
                       value={sharedCategory}
-                      onChange={(e) => setCategory(e.target.value)}
+                      onChange={(e) => {setCategory(e.target.value); setApplied(false);}}
                     />
                   </Field>
                   <button
-                    className={secondaryBtn + " self-end"}
-                    disabled={!sharedBrand.trim() || mismatch}
-                    onClick={() => {
-                      for (const line of unmatched) propose(line);
-                      setExceptions(false);
-                    }}
+                    className={primaryBtn + " self-end"}
+                    disabled={!sharedBrand.trim()}
+                    onClick={() => applyBrand()}
                   >
-                    {tr("Use all unmatched items")} ({unmatched.length})
+                    {tr(otherBrands ? "Fill missing brands" : "Apply to all new items")}
                   </button>
                 </div>
-              </details>
+                {otherBrands && sharedBrand.trim() && <button className="min-h-11 text-sm font-medium underline"
+                  onClick={() => applyBrand(true)}>{tr("Replace all new item brands")}</button>}
+                {applied && <p role="status" className="text-sm text-green-800">
+                  {tr("Brand applied. You can still edit individual items.")}
+                </p>}
+              </div>
             )}
           </>
         )}

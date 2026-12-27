@@ -195,7 +195,7 @@ export type StockSummary = {
       libraryName?: string | null;
       size: string | null;
       totalUnits: number;
-      godowns: { godownId: number; godown: string; quantity: number }[];
+      godowns: { godownId: number; godown: string; quantity: number; reserved?:number }[];
     }[];
   }[];
 };

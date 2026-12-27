@@ -15,6 +15,7 @@ const queryClient = new QueryClient({
   defaultOptions: {
     mutations: { networkMode: "always", retry: false },
     queries: {
+      refetchInterval: q => ["stock-summary", "stock-levels", "availability", "stock-availability", "stock", "dashboard", "products"].includes(String(q.queryKey[0])) ? 30000 : false,
       retry: (failures, error) => failures < 1 && (!(error instanceof ApiError) || error.status >= 500),
     },
   },

@@ -1,3 +1,4 @@
+import {CatalogueUpdate, initialChoices, type Choices, type ReviewInfo} from "./CatalogueUpdate";
 import { PhotoColours } from "./PhotoColours";
 import { useText } from "../language";
 import { useState, type ReactNode, type PointerEvent } from "react";
@@ -28,7 +29,7 @@ type Row = {
   error: string | null;
   extractedData: Model;
   reviewedData: Model | null;
-  matchInfo: {
+  matchInfo: ReviewInfo & {
     page: number;
     productId: number | null;
     newVariants: number;
@@ -167,16 +168,17 @@ function EditModel({ batch, row, close, refresh, photos }: { photos: string[]; b
   const tr = useText();
   const [model, set] = useState(dataOf(row));
   const [picker, pick] = useState<number | null>(null);
-  const [overwrite, choose] = useState(row.matchInfo.overwrite);
+  const needsComparison = !!row.matchInfo.productId && JSON.stringify(dataOf(row)) !== JSON.stringify(model);
+  const [choices, choose] = useState(() => initialChoices(row.matchInfo, !!row.reviewedData));
   const update = useMutation({
-    mutationFn: (verify: boolean) =>
+    mutationFn: (verify: boolean | Choices) =>
       api<Row>(pdf + "/" + batch + "/rows/" + row.id, {
         method: "PATCH",
-        body: { data: model, overwrite, verify },
+        body: { data: model, ...(typeof verify === "boolean" ? choices : verify), verify: verify === true },
       }),
-    onSuccess: () => {
+    onSuccess: (_, verify) => {
       refresh();
-      close();
+      if (verify === true) close();
     },
   });
   const fields = {
@@ -250,7 +252,7 @@ function EditModel({ batch, row, close, refresh, photos }: { photos: string[]; b
               }
             />
           ))}
-          {!row.matchInfo.productId && !!photos.length && <>
+          {!!photos.length && <>
             <button type="button" className={secondaryBtn + " col-span-2"} onClick={() => pick(picker === i ? null : i)}>
               {v.swatchHex && <span className="inline-block h-6 w-6 rounded border" style={{ backgroundColor: v.swatchHex }}/>}
               {tr("Choose colour from photo")}
@@ -278,27 +280,14 @@ function EditModel({ batch, row, close, refresh, photos }: { photos: string[]; b
       <button className={secondaryBtn} onClick={() => set({ ...model, variants: [...model.variants, {}] })}>
         Add option
       </button>
-      {row.matchInfo.productId && (
-        <p>Existing details stay unchanged unless selected below. Save a draft to compare new edits.</p>
-      )}
-      {Object.entries(row.matchInfo.changes).map(([key, old]) => (
-        <label className="block break-words" key={key}>
-          <input
-            type="checkbox"
-            checked={overwrite.includes(key)}
-            onChange={(e) =>
-              choose(e.target.checked ? [...overwrite, key] : overwrite.filter((k) => k !== key))
-            }
-          />{" "}
-          Replace {key} · currently{" "}
-          {Array.isArray(old) ? old.map((s) => s.label + " " + s.value).join(", ") : String(old ?? "empty")}
-        </label>
-      ))}
+      {!needsComparison && <CatalogueUpdate info={row.matchInfo} model={model} choices={choices} change={choose} busy={update.isPending}
+        match={id=>update.mutate({targetProductId:id,overwrite:[]})} />}
+      {needsComparison && <p>{tr("Save a draft to compare new edits.")}</p>}
       <div className="flex flex-wrap gap-2">
-        <button className={secondaryBtn} disabled={update.isPending} onClick={() => update.mutate(false)}>
+        <button className={secondaryBtn} disabled={update.isPending} onClick={() => update.mutate(needsComparison ? {...choices,assignOption:undefined} : false)}>
           {tr("Save draft")}
         </button>
-        <button disabled={update.isPending} className={primaryBtn} onClick={() => update.mutate(true)}>
+        <button disabled={update.isPending || needsComparison || !!row.matchInfo.assignment && choices.assignOption==null} className={primaryBtn} onClick={() => update.mutate(true)}>
           {tr("Verify model")}
         </button>
         <button onClick={close}>{tr("Cancel")}</button>
@@ -624,7 +613,7 @@ function Palette({ batch, images, refresh }: { batch: number; images: Image[] } 
 }
 
 function eligible(row: Row) {
-  return row.status === "PENDING" && !row.error && !row.matchInfo.overwrite?.length &&
+  return row.status === "PENDING" && !row.error && !row.matchInfo.requiresReview && !row.matchInfo.overwrite?.length &&
     !Object.keys(row.matchInfo.changes ?? {}).length && !row.matchInfo.warning?.startsWith("Repeated model");
 }
 
@@ -742,7 +731,7 @@ function ModelCard({
           {!edit && eligible(row) && <button className={primaryBtn} disabled={check.isPending || skip.isPending}
             onClick={() => check.mutate()}>{tr("Looks correct")}</button>}
           <button className={secondaryBtn} disabled={check.isPending || skip.isPending} onClick={() => toggle(!edit)}>
-            {tr(edit ? "Close" : row.status === "REJECTED" ? "Review again" : "Edit details")}
+            {tr(edit ? "Close" : row.status === "REJECTED" ? "Review again" : info.requiresReview ? "Review updates" : "Edit details")}
           </button>
           {!edit && row.status !== "REJECTED" && (
             <button disabled={check.isPending || skip.isPending} className="min-h-11 text-red-700" onClick={() => skip.mutate()}>
@@ -753,7 +742,7 @@ function ModelCard({
       )}
       <ErrorText error={skip.error ?? check.error} />
       {check.data?.skipped && edit ? <p>{tr("Check this product individually.")}</p> : null}
-      {edit && <EditModel photos={photos.map(img => thumb(batch.id, img) + "&size=medium")} batch={batch.id} row={row} close={() => toggle(false)} refresh={refresh} />}
+      {edit && <EditModel key={row.reviewedAt??row.id} photos={photos.map(img => thumb(batch.id, img) + "&size=medium")} batch={batch.id} row={row} close={() => toggle(false)} refresh={refresh} />}
       {(done || edit) && <Crop batch={batch} row={row} refresh={refresh} />}
       {done && row.resultProductId && (
         <Link className="block text-green-800 underline" to={"/products/" + row.resultProductId + "/edit"}>

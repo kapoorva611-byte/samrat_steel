@@ -83,12 +83,13 @@ export default function PurchasesPage({suppliersOnly=false}:{suppliersOnly?:bool
 
   const [headerEdited,setEdited]=useState(false);
   const setBatch = (change: Partial<InvoiceImport>) => { setEdited(true); if (importDetail.data) queryClient.setQueryData(["purchase-import", selectedImportId], { ...importDetail.data, ...change }); };
-  const setBatchLine = (lineId:number,patch:Partial<ImportLine>)=>{
-    setDirty(prev=>new Set(prev).add(lineId));
-    queryClient.setQueryData<InvoiceImport>(["purchase-import",selectedImportId],current=>current&&({
-      ...current,lines:current.lines.map(line=>line.id===lineId?{...line,...patch}:line)
+  const editMany = (changes:Map<number,Partial<ImportLine>>) => {
+    setDirty(prev=>new Set([...prev,...changes.keys()]));
+    queryClient.setQueryData<InvoiceImport>(["purchase-import",selectedImportId], current => current && ({
+      ...current, lines: current.lines.map(line=>changes.has(line.id)?{...line,...changes.get(line.id)}:line),
     }));
   };
+  const setBatchLine = (id:number, patch:Partial<ImportLine>)=>editMany(new Map([[id,patch]]));
 
   const unsaved = manual ? !!invoiceNumber || invoiceLines.some(l=>l.variantId || l.invoiceQuantity || l.unitCost || l.sellingPrice) :
     selectedImportId !== null && (headerEdited || dirty.size > 0);
@@ -147,7 +148,7 @@ export default function PurchasesPage({suppliersOnly=false}:{suppliersOnly?:bool
           <Card><h2 className="mb-4 font-semibold">{tr("Invoice history")}</h2><div className="space-y-3">{invoices.data?.map((invoice) => <div key={invoice.id} className="rounded-lg border border-gray-200 p-4"><div className="flex justify-between gap-2"><p className="font-medium">{invoice.supplier.name} · Invoice {invoice.invoiceNumber} · {invoice.invoiceDate?.slice(0,10)} · {invoice.destinationGodown?.name ?? "godown not assigned"}</p><Badge tone={invoice.status === "RECEIVED" ? "green" : invoice.status === "CLOSED" ? "gray" : "amber"}>{invoice.status.replaceAll("_", " ")}</Badge></div>{invoice.originalDocumentKey && <a className="text-sm text-green-800 underline" href={`/api/purchases/invoices/${invoice.id}/document`} target="_blank" rel="noreferrer">{tr("View original invoice")}</a>}<details className="mt-2 text-sm"><summary>{invoice.lines.length} items · {invoice.lines.reduce((n,l)=>n+l.outstandingQuantity,0)} units pending delivery</summary>{invoice.lines.map((line) => <p key={line.id} className="mt-2 text-sm text-gray-600">{line.lineType === "CHARGE" ? (line.description ?? "Non-stock charge") : `${line.variant?.product.name ?? line.newModel?.name ?? line.description ?? "Unknown product"} (${line.variant?.sku ?? (line.newModel ? "New model · pending count" : "variant unavailable")})`}{line.unitCost && <strong> · {tr("Buy ₹")}{line.unitCost}</strong>} · {tr("Invoiced")} {line.invoiceQuantity}, approved physical {line.approvedPhysicalQuantity}, pending {line.pendingPhysicalQuantity}, stock added {line.approvedStockQuantity}, outstanding {line.outstandingQuantity}{line.hasDiscrepancy ? " · discrepancy flagged" : ""}</p>)}</details>{invoice.closureNote && <p className="mt-2 text-sm text-gray-600">Resolved by {invoice.closedBy?.name}: {invoice.closureNote}</p>}{admin && invoice.status !== "CLOSED" && invoice.lines.some((line) => line.lineType === "STOCK" && line.outstandingQuantity > 0) && <button disabled={closeInvoice.isPending} onClick={() => { const reason = window.prompt("How was the outstanding invoice quantity resolved?"); if (reason?.trim()) closeInvoice.mutate({ id: invoice.id, reason: reason.trim() }); }} className="mt-3 rounded-lg border px-3 py-2 text-sm">Close outstanding balance</button>}</div>)}</div><ErrorText error={closeInvoice.error} /><ErrorText error={invoices.error} /></Card>
     </>}
     {batch&&<>
-      <InvoiceReview key={batch.id} batch={batch} suppliers={suppliers.data??[]} change={setBatch} edit={setBatchLine} busy={busy}
+      <InvoiceReview key={batch.id} batch={batch} suppliers={suppliers.data??[]} change={setBatch} edit={setBatchLine} editMany={editMany} busy={busy}
         add={()=>addImportLine.mutate(batch.id)} create={(input,done)=>createExtractedSupplier.mutate(input,{onSuccess:done})}
         save={()=>draft.mutate(batch)} approve={()=>approveImport.mutate(batch)} reject={()=>rejectImport.mutate(batch.id)}/>
       <ErrorText error={draft.error??createExtractedSupplier.error??addImportLine.error??approveImport.error??rejectImport.error}/>

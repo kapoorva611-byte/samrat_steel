@@ -254,8 +254,7 @@ stockRouter.get(
       lastMovement: history.find(h=>h.godownId===g.id)?._max.createdAt ?? null,
       countedAt: variant.stockLevels.find(l=>l.godownId===g.id)?.countedAt ?? null,
     }),
-    quantity:
-      variant.stockLevels.find((level) => level.godownId === g.id)?.quantity ?? 0,
+    quantity: variant.stockLevels.filter(l=>l.godownId===g.id).reduce((n,l)=>n+l.quantity-l.reserved,0),
   }));
 
   const total = perGodown.reduce((sum, godown) => sum + godown.quantity, 0);
@@ -340,7 +339,7 @@ stockRouter.get("/summary", requirePermission("stock.view"), async (req, res) =>
               ...(godownFilterId !== undefined || allowedGodownIds !== null
                 ? { where: { godownId: godownFilterId !== undefined ? godownFilterId : { in: allowedGodownIds ?? [] } } }
                 : {}),
-              select: { godownId: true, quantity: true, countedAt: true, godown: { select: { name: true } } },
+              select: { godownId: true, quantity: true, reserved:true, countedAt: true, godown: { select: { name: true } } },
             },
           },
         },
@@ -378,7 +377,7 @@ stockRouter.get("/summary", requirePermission("stock.view"), async (req, res) =>
           .map((level) => ({
             godownId: level.godownId,
             godown: level.godown.name,
-            quantity: level.quantity,
+            quantity: level.quantity, reserved:level.reserved,
           })),
         };
       });

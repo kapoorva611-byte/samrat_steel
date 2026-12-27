@@ -143,17 +143,20 @@ it("limits invoices to assigned managers, supports drafts and corrections, credi
   const csv=await admin.post(base).attach("file",Buffer.from("SKU,Quantity,Unit Cost\nLK-20,5,1000"),"lines.csv").expect(201);
   expect(csv.body.lines[0].matchClass).toBe("EXACT");
 });
-it("stages Excel photos by exact row and waits for rights confirmation",async()=>{
-  const admin=await loginWith(rights,"owner@example.test","Admin");
-  const archive=XLSX.CFB.read(template("catalogue"),{type:"buffer"});
+async function withPhoto(sheet:Buffer,row:number){
+  const archive=XLSX.CFB.read(sheet,{type:"buffer"});
   function add(path:string,value:string|Buffer) {
     XLSX.CFB.utils.cfb_add(archive,"xl/"+path,Buffer.from(value));
   }
   add("worksheets/_rels/sheet1.xml.rels",'<Relationships><Relationship Id="pic" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="/xl/drawings/drawing1.xml"/></Relationships>');
-  add("drawings/drawing1.xml",'<xdr:wsDr><xdr:oneCellAnchor><xdr:from><xdr:col>14</xdr:col><xdr:row>3</xdr:row></xdr:from><xdr:pic><a:blip r:embed="photo"/></xdr:pic></xdr:oneCellAnchor></xdr:wsDr>');
+  add("drawings/drawing1.xml",'<xdr:wsDr><xdr:oneCellAnchor><xdr:from><xdr:col>14</xdr:col><xdr:row>'+row+'</xdr:row></xdr:from><xdr:pic><a:blip r:embed="photo"/></xdr:pic></xdr:oneCellAnchor></xdr:wsDr>');
   add("drawings/_rels/drawing1.xml.rels",'<Relationships><Relationship Id="photo" Target="../media/photo.png"/></Relationships>');
   add("media/photo.png",await sharp({create:{width:40,height:40,channels:3,background:"green"}}).png().toBuffer());
-  const bytes=XLSX.CFB.write(archive,{type:"buffer",fileType:"zip"});
+  return XLSX.CFB.write(archive,{type:"buffer",fileType:"zip"}) as Buffer;
+}
+it("stages Excel photos by exact row and waits for rights confirmation",async()=>{
+  const admin=await loginWith(rights,"owner@example.test","Admin");
+  const bytes=await withPhoto(template("catalogue"),3);
   const batch=(await admin.post("/api/catalogue-imports").attach("file",bytes,"embedded.xlsx").expect(201)).body;
   const base="/api/catalogue-imports/"+batch.id;
   await admin.post(base+"/finalize").send({approveAll:true}).expect(200);
@@ -309,4 +312,98 @@ it("accepts invoice descriptions without an SKU and requires review before a new
   expect(variant.cost?.purchasePrice.toString()).toBe("450.5");
   expect(variant.listPrice?.toString()).toBe("765");
   expect(variant.stockLevels[0]?.quantity).toBe(2);
+
+  // A later manufacturer sheet has a category, a model code and two colours for this bill.
+  const history=await prisma.stockMovement.findMany();
+  const book=XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([
+    ["Brand","Category","Product","Model code","Colour","Colour code","SKU","Description","Material","List price"],
+    ["Woodcraft","Desks","HAVEN DESK","HV-11","Oak","08","HV-O","Study desk","Wood","999"],
+    ["Woodcraft","Desks","HAVEN DESK","HV-11","Blue","09","HV-B","Study desk","Wood","999"],
+  ]),"Catalogue");
+  const bytes=await withPhoto(XLSX.write(book,{type:"buffer",bookType:"xlsx"}),1);
+  const catalogue=(await admin.post("/api/catalogue-imports").attach("file",bytes,"desk.xlsx").expect(201)).body;
+  const root="/api/catalogue-imports/"+catalogue.id;
+  const line=root+"/rows/"+catalogue.rows[0].id;
+  const finish=()=>admin.post(root+"/finalize").send({approveAll:true});
+  expect(catalogue.rows[0]).toMatchObject({error:null,matchInfo:{productId:variant.productId,onInvoice:true,
+    requiresReview:true,assignment:{sku:variant.sku,choices:[0,1]}}});
+  expect((await finish().expect(200)).body.imported).toBe(0);
+  const changes={decision:"UPDATE",overwrite:["modelCode","category","description","specifications"]};
+  await manager.patch(line).send({...changes,assignOption:0}).expect(403);
+  await admin.patch(line).send(changes).expect(400);
+  await admin.patch(line).send({...changes,assignOption:2}).expect(400);
+  const unlabelled=await admin.patch(line).send({...changes,assignOption:-1}).expect(200);
+  expect(unlabelled.body.matchInfo).toMatchObject({newVariants:2,assignOption:-1,variantChanges:[]});
+  await admin.patch(line).send({...changes,assignOption:0}).expect(200);
+  expect((await prisma.productVariant.findUniqueOrThrow({where:{id:variant.id}})).colour).toBeNull();
+  expect((await finish().expect(200)).body).toMatchObject({imported:1,newVariants:1});
+  expect((await finish().expect(200)).body.imported).toBe(0);
+  const desk=await prisma.product.findUniqueOrThrow({where:{id:variant.productId},
+    include:{category:true,variants:{include:{cost:true,stockLevels:true},orderBy:{id:"asc"}}}});
+  expect(desk).toMatchObject({name:"Haven Desk",category:{name:"Desks"},modelCode:"HV-11",description:"Study desk",
+    specifications:[{label:"Material",value:"Wood"}],
+    variants:[{id:variant.id,sku:variant.sku,colour:"Oak",colourCode:"08",stockLevels:[{quantity:2}]},
+      {sku:"HV-B",colour:"Blue",stockLevels:[]}]});
+  expect(desk.variants[0]!.listPrice?.toString()).toBe("765");
+  expect(desk.variants[0]!.cost?.purchasePrice.toString()).toBe("450.5");
+  expect(await prisma.stockMovement.findMany()).toEqual(history);
+  expect(await prisma.purchaseInvoiceLine.findUniqueOrThrow({where:{id:invoice.lines[0].id}})).toMatchObject({variantId:variant.id});
+  const photo=(await admin.get(root).expect(200)).body.images[0];
+  expect(photo).toMatchObject({proposedProductId:desk.id,reviewStatus:"PENDING"});
+  expect(await prisma.productImage.count({where:{productId:desk.id}})).toBe(0);
+  await admin.patch(root+"/images/"+photo.id).send({decision:"APPROVE",rightsStatus:"VERIFIED"}).expect(201);
+  expect((await admin.get("/api/products/"+desk.id).expect(200)).body.images).toHaveLength(1);
+  const stock=(await admin.get("/api/stock/summary?search=HV-11").expect(200)).body;
+  expect(stock).toMatchObject({productCount:1,variantCount:2,totalUnits:2});
+
+  // A subsequent CSV can add information without changing the supplier or guessing a different SKU.
+  const next=(await admin.post("/api/catalogue-imports").attach("file",Buffer.from(
+    "Brand,Product,Category,Model Code,Colour,Colour Code,SKU,Series\nWoodcraft,Haven Desk,Desks,HV-11,Oak,08,HV-O,Haven"),"later.csv").expect(201)).body;
+  expect(next.rows[0]).toMatchObject({error:null,matchInfo:{productId:desk.id,newVariants:0,requiresReview:true}});
+  const nextRoot="/api/catalogue-imports/"+next.id;
+  await admin.patch(nextRoot+"/rows/"+next.rows[0].id).send({decision:"UPDATE",overwrite:["series"]}).expect(200);
+  await prisma.product.update({where:{id:desk.id},data:{series:"Changed manually"}});
+  await admin.post(nextRoot+"/finalize").send({approveAll:true}).expect(409);
+  expect((await prisma.product.findUniqueOrThrow({where:{id:desk.id}})).series).toBe("Changed manually");
+});
+
+it("previews an explicit match for different names and rejects cross-brand links",async()=>{
+  const {admin}=await setup();
+  const target=await prisma.product.findFirstOrThrow({where:{modelCode:"LK-20"},include:{brand:true}});
+  const stage=async(brand:string)=> (await admin.post("/api/catalogue-imports").attach("file",Buffer.from(
+    "Brand,Product,Category,Description\n"+brand+",Long chair,Seats,A new description"),"brand.csv").expect(201)).body;
+  const choose={decision:"UPDATE",targetProductId:target.id,previewOnly:true};
+  const path=(batch:{id:number;rows:{id:number}[]})=>"/api/catalogue-imports/"+batch.id+"/rows/"+batch.rows[0]!.id;
+  await admin.patch(path(await stage("Other company"))).send(choose).expect(400);
+  const same=await stage(target.brand.name);
+  const review=await admin.patch(path(same)).send(choose).expect(200);
+  expect(review.body).toMatchObject({status:"PENDING",matchInfo:{productId:target.id,requiresReview:true}});
+  await admin.patch(path(same)).send({...choose,previewOnly:false,overwrite:["name","description"]}).expect(200);
+  await admin.post("/api/catalogue-imports/"+same.id+"/finalize").send({approveAll:true}).expect(200);
+  expect(await prisma.product.findUniqueOrThrow({where:{id:target.id}})).toMatchObject({
+    name:"Long chair",description:"A new description",modelCode:"LK-20",categoryId:target.categoryId});
+  expect(await prisma.product.count()).toBe(2);
+});
+
+it("requires a choice for ambiguous names and never bypasses spreadsheet validation",async()=>{
+  const admin=await loginWith(rights,"admin@example.test","Admin");
+  const brand=await prisma.brand.create({data:{name:"Test Brand"}});
+  const category=await prisma.category.create({data:{name:"Seats"}});
+  const seats=await Promise.all(["A","B"].map(modelCode=>prisma.product.create({data:{
+    name:"Chair",modelCode,brandId:brand.id,categoryId:category.id,variants:{create:{sku:"SEAT-"+modelCode}}
+  }})));
+  const stage=(price:string)=>admin.post("/api/catalogue-imports").attach("file",
+    Buffer.from("Brand,Product,Category,Series,Price\nTest Brand,Chair,Seats,Home,"+price),"seats.csv").expect(201);
+  const bad=(await stage("oops")).body;
+  const input={targetProductId:seats[1]!.id,decision:"UPDATE",previewOnly:true};
+  const path=(batch:{id:number;rows:{id:number}[]})=>"/api/catalogue-imports/"+batch.id+"/rows/"+batch.rows[0]!.id;
+  await admin.patch(path(bad)).send(input).expect(400);
+  const good=(await stage("")).body;
+  expect(good.rows[0]).toMatchObject({status:"ERROR",matchInfo:{canLink:true}});
+  const preview=await admin.patch(path(good)).send(input).expect(200);
+  expect(preview.body).toMatchObject({error:null,status:"PENDING",matchInfo:{productId:seats[1]!.id}});
+  await admin.patch(path(good)).send({...input,previewOnly:false,overwrite:["series"]}).expect(200);
+  await admin.post("/api/catalogue-imports/"+good.id+"/finalize").send({approveAll:true}).expect(200);
+  expect(await prisma.product.findMany({orderBy:{modelCode:"asc"},select:{series:true}})).toEqual([{series:null},{series:"Home"}]);
 });

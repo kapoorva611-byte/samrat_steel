@@ -1,3 +1,4 @@
+import {salesRouter} from "./modules/sales/sales.routes.js";
 import { gzip } from "node:zlib";
 import express from "express";
 import { brandsRouter } from "./modules/catalogue/brands.routes.js";
@@ -61,6 +62,7 @@ app.use("/api/images", requireAuth, imageFilesRouter);
 app.use("/api/variants", requireAuth, variantsRouter);
 app.use("/api/godowns", requireAuth, godownsRouter);
 app.use("/api/stock", requireAuth, stockRouter);
+app.use("/api/sales", requireAuth, salesRouter);
 app.use("/api/purchases", requireAuth, purchasesRouter);
 app.use("/api/dashboard", requireAuth, dashboardRouter);
 app.use("/api/users", requireAuth, usersRouter);

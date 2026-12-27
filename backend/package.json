@@ -33,6 +33,7 @@
     "multer": "^2.5.0",
     "pdfjs-dist": "^6.5.438",
     "pg": "^8.23.1",
+    "playwright-core": "^1.66.1",
     "sharp": "^0.35.6",
     "tesseract.js": "^7.0.0",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",

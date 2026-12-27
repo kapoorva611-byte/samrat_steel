@@ -6,10 +6,10 @@ import BrandLogo from "./BrandLogo";
 import { useText } from "../language";
 import LanguageToggle from "./LanguageToggle";
 import ThemeToggle from "./ThemeToggle";
-import { NavLink, Link, Outlet } from "react-router-dom";
+import { NavLink, Link, Outlet, useLocation } from "react-router-dom";
 import { useState } from "react";
 import {
-  LayoutDashboard,
+  LayoutDashboard, ShoppingCart, Receipt, NotebookPen, IndianRupee, ChartColumn,
   Package,
   FileUp,
   Warehouse,
@@ -35,6 +35,15 @@ import Modal, { ConfirmDialog } from "./Modal";
 type NavItem = { to: string; label: string; icon: LucideIcon; any: string[] };
 const sections: { title: string; items: NavItem[] }[] = [
   { title: "Home", items: [{ to: "/", label: "Dashboard", icon: LayoutDashboard, any: [] }] },
+  {title:"Sales",items:[
+    {to:"/sales/new",label:"Create bill",icon:ShoppingCart,any:["sales.use"]},
+    {to:"/sales/quote",label:"Create quotation",icon:NotebookPen,any:["sales.use"]},
+    {to:"/sales/history",label:"Sales history",icon:Receipt,any:["sales.use"]},
+    {to:"/sales/quotes",label:"Quotations",icon:FileText,any:["sales.use"]},
+    {to:"/sales/customers",label:"Customers · Khata",icon:Users,any:["sales.use"]},
+    {to:"/sales/due",label:"Pending payments",icon:IndianRupee,any:["sales.use"]},
+    {to:"/sales/daily",label:"Sales & collections",icon:ChartColumn,any:["sales.use"]},
+  ]},
   {
     title: "Find items",
     items: [
@@ -86,6 +95,11 @@ export default function Layout() {
     fold(collapsed.includes(title)?collapsed.filter(v=>v!==title):[...collapsed,title]);
   }
   const [menu, setMenu] = useState(false);
+  const {pathname}=useLocation();
+  const checkout=/^\/sales\/(new|quote|order)$/.test(pathname);
+  const [compact,setCompact]=usePreference("small-sidebar",false);
+  const shortcuts=["/",...(can("sales.use")?["/sales/new"]:[]),"/stock",can("stock.manage")?"/approvals":can("stock.request")?"/receive":"/stock/requests"];
+  const titles:Record<string,string>={"/":"Home","/sales/new":"Bill","/stock":"Stock","/approvals":"Approvals","/receive":"Count","/stock/requests":"Returns"};
   const manager = can("stock.request") && !can("stock.manage");
   const labels: Record<string, string> = can("stock.manage")
     ? {}
@@ -102,6 +116,7 @@ export default function Layout() {
       items: section.items
         .filter(
           (item) =>
+            !(item.to==="/sales/daily" && user?.role!=="Admin") &&
             !(can("stock.manage") && ["/receive", "/submissions"].includes(item.to)) &&
             !(item.to === "/purchases/suggested" && !can("stock.manage")),
         )
@@ -114,7 +129,7 @@ export default function Layout() {
 
   return (
     <div className="flex min-h-screen">
-      <aside className="app-sidebar sticky top-0 hidden h-screen w-64 shrink-0 flex-col bg-green-900 text-green-50 md:flex">
+      <aside className={"app-sidebar sticky top-0 hidden h-dvh w-56 xl:w-64 shrink-0 flex-col bg-green-900 text-green-50 "+(compact?"":"lg:flex")}>
         <div className="px-5 py-5">
           <Link to="/" className="block rounded" aria-label="Samrat Steel">
             <BrandLogo tone="white" className="block w-full" />
@@ -173,21 +188,22 @@ export default function Layout() {
       </aside>
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="app-topbar flex min-h-16 flex-wrap gap-2 items-center justify-between border-b border-gray-200 bg-white px-2 md:px-5">
-          <Link to="/" className="flex min-h-11 min-w-11 items-center justify-center rounded md:hidden" aria-label="Samrat Steel">
+          <button className="hidden size-11 items-center justify-center rounded-lg border border-gray-200 lg:flex" aria-expanded={!compact} aria-label={tr("Toggle sidebar")} onClick={()=>setCompact(!compact)}><Menu size={20}/></button>
+          <Link to="/" className="flex min-h-11 min-w-11 items-center justify-center rounded lg:hidden" aria-label="Samrat Steel">
             <BrandLogo compact className="block w-10 min-[480px]:hidden" />
             <BrandLogo className="hidden w-44 min-[480px]:block" />
           </Link>
-          {can("catalogue.view") && !user?.mustChangePassword && <GlobalSearch/>}
+          {can("catalogue.view") && !user?.mustChangePassword && !checkout && <GlobalSearch/>}
           <div className="ml-auto flex items-center gap-2">
             <span className="hidden text-sm font-medium xl:inline">
               {user?.name} · {tr(user?.role ?? "")}
             </span>
-            <span className="hidden text-sm text-green-800 md:inline">● {tr("Online")}</span>
+            <span className="hidden text-sm text-green-800 lg:inline">● {tr("Online")}</span>
             <LanguageToggle />
             <ThemeToggle />
             <button
               onClick={() => setMenu(true)}
-              className="flex min-h-11 items-center gap-1 rounded-lg bg-green-700 px-2 font-medium text-white md:hidden"
+              className="flex min-h-11 items-center gap-1 rounded-lg bg-green-700 px-2 font-medium text-white lg:hidden"
             >
               <Menu size={20} />
               {tr("Menu")}
@@ -246,10 +262,17 @@ export default function Layout() {
             </button>
           </div>
         </Modal>
-        <main className="mx-auto w-full max-w-7xl flex-1 p-4 sm:p-6 lg:p-8">
+        <main className={"mx-auto w-full min-w-0 flex-1 px-3 py-4 sm:px-5 lg:py-5 xl:px-7 "+(checkout?"max-w-[1550px] billing":"max-w-7xl")}>
           <BrandLogo tone="print" className="mb-5 hidden w-52 print:block" />
           <Suspense fallback={<Loading />}><Outlet /></Suspense>
         </main>
+        {!user?.mustChangePassword&&<nav className="phone-nav fixed inset-x-0 bottom-0 z-30 flex border-t border-gray-200 bg-white lg:hidden print:hidden" aria-label={tr("Quick navigation")}>
+          {shortcuts.map(path=>{
+            const item=visibleSections.flatMap(section=>section.items).find(item=>item.to===path);
+            if(!item)return null;
+            return <NavLink end key={path} to={path} className={({isActive})=>"flex min-h-14 flex-1 flex-col items-center justify-center gap-1 text-xs font-medium "+(isActive?"bg-green-50 text-green-800":"text-gray-600")}><item.icon size={19}/>{tr(titles[path])}</NavLink>
+          })}
+        </nav>}
       </div>
       <ConfirmDialog
         open={confirmOpen}

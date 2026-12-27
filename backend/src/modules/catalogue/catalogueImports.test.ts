@@ -277,4 +277,20 @@ it("stages PDF drafts privately, matches invoices and preserves counted stock ac
   });
   expect(await prisma.productImage.count({ where: { kind: "PHOTO" } })).toBe(1);
   expect(await prisma.productImage.count({ where: { kind: "COLOUR_SAMPLE", variantId: variant.id } })).toBe(1);
+
+  const later = await upload(createTextPdf("Model: Wooden Seat"));
+  const proposal = later.rows[0];
+  const path = base+"/pdf/"+later.id;
+  const link = {data:{...proposal.extractedData,series:"Natural"},targetProductId:variant.productId,overwrite:["series"]};
+  const editLink = path+"/rows/"+proposal.id;
+  await admin.patch(editLink).send({...link,verify:true}).expect(409);
+  const draft = (await admin.patch(editLink).send(link).expect(200)).body;
+  expect(draft.matchInfo).toMatchObject({productId:variant.productId,requiresReview:true});
+  const bulk = await admin.post(path+"/verify-all").send({rows:[{id:draft.id,reviewedAt:draft.reviewedAt}]}).expect(200);
+  expect(bulk.body.verified).toBe(0);
+  await admin.patch(editLink).send({...link,verify:true}).expect(200);
+  await admin.post(base+"/"+later.id+"/finalize").send({approveAll:true}).expect(200);
+  expect(await prisma.product.findMany()).toMatchObject([{id:variant.productId,name:"Oak Chair",series:"Natural"}]);
+  expect(await prisma.productVariant.count()).toBe(3);
+  expect(await prisma.stockLevel.findFirst()).toMatchObject({variantId:variant.id,quantity:9});
 }, 60000);

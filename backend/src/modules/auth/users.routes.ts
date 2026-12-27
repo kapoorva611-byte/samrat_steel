@@ -1,3 +1,4 @@
+import { logActivity } from "../../activity.js";
 import { Router } from "express";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
@@ -20,6 +21,10 @@ const userSelect = {
   role: { select: { id: true, name: true, permissions: true } },
   godownAssignments: { include: { godown: { select: { id: true, name: true } } }, orderBy: { godownId: "asc" as const } },
 } as const;
+
+function accountState(user: { isActive: boolean; role: { name: string }; godownAssignments: { godown: { name: string } }[] }) {
+  return { active: user.isActive, role: user.role.name, locations: user.godownAssignments.map(g => g.godown.name) };
+}
 
 const createUserSchema = z.object({
   name: z.string().trim().min(1),
@@ -47,7 +52,7 @@ async function validateGodownAssignments(roleId: number, godownIds: number[]) {
   if (godownIds.length === 0) return;
   const role = await prisma.role.findUnique({ where: { id: roleId }, select: { permissions: true } });
   if (!role) throw new AppError("Role not found", 404);
-  if (role.permissions.includes("stock.manage") || !["stock.transfer", "stock.request", "returns.record"].some((permission) => role.permissions.includes(permission))) {
+  if (role.permissions.includes("stock.manage") || !["stock.transfer", "stock.request", "returns.record", "sales.use"].some((permission) => role.permissions.includes(permission))) {
     throw new AppError("Only staff with location-scoped operational permissions can be assigned locations");
   }
   const active = await prisma.godown.findMany({ where: { id: { in: godownIds }, isActive: true }, select: { id: true } });
@@ -80,7 +85,11 @@ usersRouter.post(
           data: [...new Set(godownIds)].map((godownId) => ({ userId: created.id, godownId, assignedById: req.user!.id })),
         });
       }
-      return tx.user.findUniqueOrThrow({ where: { id: created.id }, select: userSelect });
+      const result = await tx.user.findUniqueOrThrow({ where: { id: created.id }, select: userSelect });
+      await logActivity(tx, req.user!, {
+        action: "ACCOUNT_CREATED", targetId: result.id, details: { name: result.name, after: accountState(result) },
+      });
+      return result;
     });
     res.status(201).json(user);
   },
@@ -97,12 +106,12 @@ usersRouter.post(
       throw new AppError("Use Change password for your own account", 409);
     }
 
-    await prisma.user.update({
-      where: { id },
-      data: {
-        passwordHash: await bcrypt.hash(req.body.password, 12),
-        mustChangePassword: true,
-      },
+    const passwordHash = await bcrypt.hash(req.body.password, 12);
+    await prisma.$transaction(async tx => {
+      const account = await tx.user.update({
+        where: { id }, data: { passwordHash, mustChangePassword: true }, select: { name: true },
+      });
+      await logActivity(tx, req.user!, { action: "PASSWORD_RESET", targetId: id, details: account });
     });
 
     res.json({ ok: true });
@@ -135,6 +144,9 @@ usersRouter.patch(
     if (!targetRole) throw new AppError("Role not found", 404);
 
     const user = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM users WHERE id = ${id} FOR UPDATE`;
+      const before = await tx.user.findUniqueOrThrow({ where: { id }, select: userSelect });
+      if (before.role.id !== current.roleId) throw new AppError("Role changed. Please reload.", 409);
       const updated = await tx.user.update({
         where: { id },
         data: {
@@ -150,10 +162,15 @@ usersRouter.patch(
             data: [...new Set(body.godownIds)].map((godownId) => ({ userId: id, godownId, assignedById: req.user!.id })),
           });
         }
-      } else if (body.roleId !== undefined && (targetRole.permissions.includes("stock.manage") || !["stock.transfer", "stock.request", "returns.record"].some((permission) => targetRole.permissions.includes(permission)))) {
+      } else if (body.roleId !== undefined && (targetRole.permissions.includes("stock.manage") || !["stock.transfer", "stock.request", "returns.record", "sales.use"].some((permission) => targetRole.permissions.includes(permission)))) {
         await tx.godownAssignment.deleteMany({ where: { userId: id } });
       }
-      return tx.user.findUniqueOrThrow({ where: { id: updated.id }, select: userSelect });
+      const result = await tx.user.findUniqueOrThrow({ where: { id: updated.id }, select: userSelect });
+      await logActivity(tx, req.user!, {
+        action: "ACCOUNT_UPDATED", targetId: id,
+        details: { name: result.name, before: accountState(before), after: accountState(result) },
+      });
+      return result;
     });
     res.json(user);
   },

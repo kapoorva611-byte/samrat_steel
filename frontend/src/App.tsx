@@ -6,6 +6,7 @@ import RequirePermission from "./components/RequirePermission";
 import Layout from "./components/Layout";
 import { lazy, Suspense } from "react";
 import { Loading } from "./components/ui";
+const SalesPage=lazy(()=>import("./sales/SalesPage"));
 const ReceiptsPage = lazy(()=>import("./pages/ReceiptsPage"));
 const ProductsPage = lazy(()=>import("./pages/ProductsPage"));
 const StockPage = lazy(()=>import("./pages/StockPage"));
@@ -35,6 +36,9 @@ export default function App() {
         </Route>
         <Route element={<Layout />}>
           <Route path="/" element={<DashboardPage />} />
+          <Route element={<RequirePermission permission="sales.use" />}>
+            <Route path="/sales/*" element={<SalesPage />} />
+          </Route>
           <Route element={<RequirePermission permission="catalogue.view" />}>
             <Route path="/products" element={<ProductsPage />} />
           </Route>

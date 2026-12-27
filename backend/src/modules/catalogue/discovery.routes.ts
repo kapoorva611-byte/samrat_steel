@@ -67,7 +67,7 @@ discoveryRouter.get("/search", view, async (req, res) => {
         images: { where: { approvalStatus: "APPROVED", kind: "PHOTO" },
           select: { id: true, variantId: true }, orderBy: [{ isPrimary: "desc" }, { position: "asc" }] },
       } },
-      stockLevels: { where: scope, select: { quantity: true, countedAt: true, godown: { select: { name: true } } } },
+      stockLevels: { where: scope, select: { reserved:true, quantity: true, countedAt: true, godown: { select: { name: true } } } },
       stockMovements: { where: scope, take: 1, select: { id: true } },
     },
   });
@@ -78,9 +78,9 @@ discoveryRouter.get("/search", view, async (req, res) => {
     const { images, ...model } = product;
     return [{ ...variant, product: model, imageId: (images.find(i => i.variantId === v.id) ?? images.find(i => !i.variantId))?.id,
       ...(stock && {
-        total: stockLevels.reduce((a, l) => a + l.quantity, 0),
+        total: stockLevels.reduce((a, l) => a + l.quantity - l.reserved, 0),
         counted: !!stockMovements.length || stockLevels.some(l => l.quantity > 0 || l.countedAt),
-        locations: stockLevels.filter(l => l.quantity > 0).map(l => ({ name: l.godown.name, quantity: l.quantity })),
+        locations: stockLevels.filter(l => l.quantity > l.reserved).map(l => ({ name: l.godown.name, quantity: l.quantity-l.reserved })),
       }),
     }];
   }) });
@@ -111,7 +111,7 @@ discoveryRouter.get("/:id/display", view, async (req, res) => {
       variants: { where: { isActive: true }, orderBy: { id: "asc" },
         select: { id: true, colour: true, colourCode: true, size: true, swatchHex: true, dimensions: true,
           specifications: true, manufacturerAvailability: true,
-          stockLevels: { where: scope, select: { quantity: true, countedAt: true } },
+          stockLevels: { where: scope, select: { reserved:true, quantity: true, countedAt: true } },
           stockMovements: { where: scope, take: 1, select: { id: true } } } },
     },
   });
@@ -128,7 +128,7 @@ discoveryRouter.get("/:id/display", view, async (req, res) => {
       return {
         ...v, specifications: safeDetails(v.specifications), dimensions: dimensions(v.dimensions),
         colour: v.colour ?? sample?.name, librarySampleId: sample?.id,
-        availability: stockLevels.some(l => l.quantity > 0) ? "In stock" :
+        availability: stockLevels.some(l => l.quantity > l.reserved) ? "In stock" :
           showStock && (stockLevels.some(l => l.countedAt) || stockMovements.length) ? "Out of stock" : "Check availability",
       };
     }),
@@ -144,7 +144,7 @@ discoveryRouter.get("/:id/similar", view, requirePermission("stock.view"), async
     FROM products src JOIN products p ON p."categoryId"=src."categoryId" AND p.id<>src.id
     JOIN brands b ON p."brandId"=b.id JOIN product_variants v ON v."productId"=p.id
     JOIN stock_levels l ON l."variantId"=v.id JOIN godowns g ON g.id=l."godownId"
-    WHERE src.id=${id} AND src."isActive" AND p."isActive" AND v."isActive" AND g."isActive" AND l.quantity>0
+    WHERE src.id=${id} AND src."isActive" AND p."isActive" AND v."isActive" AND g."isActive" AND l.quantity>l.reserved
       ${allowed ? Prisma.sql`AND g.id IN (${Prisma.join(allowed)})` : Prisma.empty}
     GROUP BY p.id, src.id, b.id
     ORDER BY ((p."brandId"=src."brandId")::int * 3 +

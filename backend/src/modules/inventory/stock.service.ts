@@ -2,6 +2,15 @@ import type { Prisma } from "../../generated/prisma/client.js";
 import { prisma } from "../../db.js";
 import { AppError } from "../../errors.js";
 
+// Every physical reduction competes for the same unreserved stock.
+export async function takeAvailable(tx:Prisma.TransactionClient,variantId:number,godownId:number,units:number) {
+ const [level]=await tx.$queryRaw<{quantity:number}[]>`
+   UPDATE stock_levels SET quantity=quantity-${units}::int,"updatedAt"=now()
+   WHERE "variantId"=${variantId} AND "godownId"=${godownId} AND quantity-reserved>=${units}
+   RETURNING quantity`;
+ return level;
+}
+
 type ReceiveStockInput = {
   requestId?: string;
   userId: number;
@@ -116,13 +125,10 @@ export async function dispatchTransfer(input: { userId: number; transferId: numb
     if (!transfer) throw new AppError("Transfer not found", 404);
     if (transfer.status !== "INITIATED") throw new AppError("This transfer has already been dispatched", 409);
     if (quantity !== transfer.quantity) throw new AppError("Dispatch the full requested quantity; split partial loads into separate transfers");
-    const taken = await tx.stockLevel.updateMany({
-      where: { variantId: transfer.variantId, godownId: transfer.fromGodownId, quantity: { gte: quantity } },
-      data: { quantity: { decrement: quantity } },
-    });
-    if (taken.count !== 1) {
+    const taken=await takeAvailable(tx,transfer.variantId,transfer.fromGodownId,quantity);
+    if (!taken) {
       const current = await tx.stockLevel.findUnique({ where: { variantId_godownId: { variantId: transfer.variantId, godownId: transfer.fromGodownId } } });
-      throw new AppError(`Not enough stock. Only ${current?.quantity ?? 0} available in the source godown`, 409);
+      throw new AppError(`Not enough stock. Only ${(current?.quantity ?? 0)-(current?.reserved??0)} available in the source godown`, 409);
     }
     await tx.stockMovement.create({ data: {
       variantId: transfer.variantId, godownId: transfer.fromGodownId, createdById: userId,
@@ -265,7 +271,8 @@ export async function submitCustomerReturn(input: {
   damagedQuantity: number;
   reasonText: string;
   note?: string;
-}) {
+  salesLineId?: number;
+},db:Prisma.TransactionClient=prisma) {
   if (!Number.isSafeInteger(input.variantId) || input.variantId <= 0 || !Number.isSafeInteger(input.godownId) || input.godownId <= 0) {
     throw new AppError("variantId and godownId must be positive whole numbers");
   }
@@ -273,11 +280,11 @@ export async function submitCustomerReturn(input: {
     throw new AppError("A customer return must include at least one usable or damaged unit");
   }
   if (!input.reasonText.trim()) throw new AppError("A return reason is required");
-  const variant = await prisma.productVariant.findUnique({ where: { id: input.variantId }, select: { id: true } });
+  const variant = await db.productVariant.findUnique({ where: { id: input.variantId }, select: { id: true } });
   if (!variant) throw new AppError("Variant not found", 404);
-  return prisma.stockRequest.create({
+  return db.stockRequest.create({
     data: {
-      type: "ADDITION", source: "CUSTOMER_RETURN", variantId: input.variantId, godownId: input.godownId,
+      ...(input.salesLineId && {salesLineId:input.salesLineId}),type: "ADDITION", source: "CUSTOMER_RETURN", variantId: input.variantId, godownId: input.godownId,
       quantity: input.usableQuantity, damagedQuantity: input.damagedQuantity, reasonText: input.reasonText.trim(),
       note: input.note?.trim() ?? "", requestedById: input.userId,
     },
@@ -297,6 +304,7 @@ export async function decideStockRequest(input: {
   if (decision === "REJECT" && !rejectionReason?.trim()) throw new AppError("A rejection reason is required");
 
   return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM stock_requests WHERE id=${requestId} FOR UPDATE`;
     const request = await tx.stockRequest.findUnique({ where: { id: requestId } });
     if (!request) throw new AppError("Stock request not found", 404);
     if (request.status !== "PENDING") throw new AppError("This request has already been decided", 409);
@@ -328,6 +336,7 @@ export async function decideStockRequest(input: {
     });
     if (changed.count !== 1) throw new AppError("This request has already been decided", 409);
 
+    await tx.$queryRaw`SELECT quantity FROM stock_levels WHERE "variantId"=${request.variantId} AND "godownId"=${request.godownId} FOR UPDATE`;
     const current = await tx.stockLevel.findUnique({
       where: { variantId_godownId: { variantId: request.variantId, godownId: request.godownId } },
     });
@@ -361,12 +370,9 @@ export async function decideStockRequest(input: {
         },
       });
     } else {
-      const reduced = await tx.stockLevel.updateMany({
-        where: { variantId: request.variantId, godownId: request.godownId, quantity: { gte: amount } },
-        data: { quantity: { decrement: amount } },
-      });
-      if (reduced.count !== 1) throw new AppError(`Cannot approve: only ${before} units are in the godown`, 409);
-      after = before - amount;
+      const reduced=await takeAvailable(tx,request.variantId,request.godownId,amount);
+      if(!reduced) throw new AppError(`Cannot approve: only ${before-(current?.reserved??0)} units are available in the godown`,409);
+      after=reduced.quantity;
     }
     await tx.stockRequest.update({ where: { id: requestId }, data: { stockBefore: before, stockAfter: after } });
     if (request.transferId === null && amount > 0) await tx.stockMovement.create({
@@ -375,7 +381,7 @@ export async function decideStockRequest(input: {
         godownId: request.godownId,
         createdById: userId,
         quantityChange: request.type === "ADDITION" ? amount : -amount,
-        reason: request.type === "ADDITION" ? "RECEIPT" : request.discrepancyReason === "DAMAGE" ? "DAMAGE" : "ADJUSTMENT",
+        reason: request.salesLineId ? "RETURN" : request.type === "ADDITION" ? "RECEIPT" : request.discrepancyReason === "DAMAGE" ? "DAMAGE" : "ADJUSTMENT",
         note: `${request.reasonText}: ${request.note}`,
         referenceType: "STOCK_REQUEST",
         referenceId: String(request.id),
@@ -424,17 +430,13 @@ export async function adjustInTransaction(tx: Prisma.TransactionClient, input: A
   if (quantityChange < 0) {
     const amount = -quantityChange;
 
-    const taken = await tx.stockLevel.updateMany({
-      where: { variantId, godownId, quantity: { gte: amount } },
-      data: { quantity: { decrement: amount } },
-    });
-
-    if (taken.count === 0) {
+    const taken=await takeAvailable(tx,variantId,godownId,amount);
+    if (!taken) {
       const current = await tx.stockLevel.findUnique({
         where: { variantId_godownId: { variantId, godownId } },
       });
       throw new AppError(
-        `Not enough stock. Only ${current?.quantity ?? 0} in this godown`,
+        `Not enough stock. Only ${(current?.quantity ?? 0)-(current?.reserved??0)} in this godown`,
         409,
       );
     }
