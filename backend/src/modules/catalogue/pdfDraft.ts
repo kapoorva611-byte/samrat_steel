@@ -6,7 +6,7 @@ import { prisma } from "../../db.js";
 import { AppError } from "../../errors.js";
 import type { Prisma } from "../../generated/prisma/client.js";
 import { readObject, removeObject, saveObject } from "../../storage/imageStorage.js";
-import { catalogueIndex, type Proposal } from "./catalogueSheet.js";
+import { catalogueIndex, updateChoices, type UpdateChoices, type Proposal } from "./catalogueSheet.js";
 import { specificationsSchema, variantInputSchema } from "./product.schemas.js";
 import { normal } from "../spreadsheets.js";
 import type { PdfAsset, PdfPage } from "./pdfReader.js";
@@ -34,58 +34,35 @@ export const editable = settings.extend({
   description: label(2000).optional(),
   specifications: specificationsSchema,
   variants: z
-    .array(variantInputSchema.pick({ colour: true, colourCode: true, sku: true, size: true }))
+    .array(variantInputSchema.pick({ colour: true, colourCode: true, swatchHex: true, sku: true, size: true }))
     .min(1)
     .max(100),
 });
-export const pdfReview = z.object({
+export const pdfReview = updateChoices.extend({
   data: editable,
-  overwrite: z.array(z.enum(["series", "description", "specifications", "modelCode"])).default([]),
   verify: z.boolean().default(false),
 });
 type Match = Awaited<ReturnType<typeof catalogueIndex>>;
-type Fields = z.infer<typeof pdfReview>["overwrite"];
-export function planPdf(match: Match, data: Proposal, page: number, caution: string, overwrite: Fields = []) {
+export function planPdf(match: Match, data: Proposal, page: number, caution: string, options: Partial<UpdateChoices> = {}) {
   const validation = editable.safeParse(data);
   let error = validation.success ? null : validation.error.issues[0]!.message;
   let info: ReturnType<Match> | undefined;
   try {
-    info = match(data);
+    info = match(data,options);
   } catch (e) {
     if (!(e instanceof AppError)) throw e;
     error = e.message;
   }
   const existing = info?.product;
-  const changes: Record<string, unknown> = {};
-  if (existing) {
-    for (const field of ["series", "description", "specifications", "modelCode"] as const) {
-      const value = data[field];
-      if (value?.length && JSON.stringify(value) !== JSON.stringify(existing[field]))
-        changes[field] = existing[field];
-    }
-    for (const incoming of info!.additions) {
-      if (
-        existing.variants.some(
-          (v) =>
-            normal(v.size) === normal(incoming.size) &&
-            ((incoming.colour && normal(v.colour) === normal(incoming.colour)) ||
-              (incoming.colourCode && normal(v.colourCode) === normal(incoming.colourCode))),
-        )
-      )
-        error = "Possible duplicate option. Check both colour name and code.";
-    }
-  }
   const warning =
-    error || caution || (Object.keys(changes).length ? "Review changes to existing details" : "");
+    error || caution || (info?.review.requiresReview ? "Review changes to existing details" : "");
   return {
     error,
     matchInfo: {
       page,
       productId: existing?.id ?? null,
       newVariants: info?.additions.length ?? 0,
-      changes,
-      overwrite,
-      currentVersion: existing?.updatedAt.toISOString() ?? null,
+      changes: {}, overwrite: [], ...info?.review,
       warning,
     } as Prisma.InputJsonObject,
     status: error ? ("ERROR" as const) : warning ? ("PENDING" as const) : ("APPROVED" as const),

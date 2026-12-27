@@ -33,6 +33,10 @@ export function errorHandler(
     return res.status(404).json({ error: "Record not found" });
   }
 
-  console.error(err);
+  if (err?.type === "entity.too.large") {
+    return res.status(413).json({ error: "Request too large. Try fewer items at once." });
+  }
+  // Raw database and upload errors may include customer data or connection details.
+  console.error("Request failed", _req.method, _req.route?.path, /^P\d{4}$/.test(err?.code) ? err.code : "unexpected");
   return res.status(500).json({ error: "Something went wrong on the server" });
 }

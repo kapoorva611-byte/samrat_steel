@@ -1,3 +1,4 @@
+import { validRupees } from "../format";
 import { useText } from "../language";
 import ApprovalList from "../components/ApprovalList";
 import VariantPicker from "../components/VariantPicker";
@@ -63,10 +64,16 @@ function CountForm({invoice,saved,returned,done}:{invoice:Invoice;saved?:Receipt
 
 export default function ReceiptsPage({view}:{view:"receive"|"history"|"approve"}){
   const tr = useText();
-  const {can,user}=useAuth();
+  const {can,user,canPrice}=useAuth();
+  const [prices,setPrices]=useState<Record<string,string>>({});
+  const pricing = (r:Receipt) => canPrice ? r.lines.flatMap(l=>{
+    const sellingPrice=prices[r.id+"-"+l.invoiceLine.id]?.trim();
+    return sellingPrice && l.usableQty>0 ? [{invoiceLineId:l.invoiceLine.id,sellingPrice}] : [];
+  }) : [];
+  const invalidPrice=(r:Receipt)=>pricing(r).some(p=> !validRupees(p.sellingPrice) || Number(p.sellingPrice)<=0);
   const [links,setLinks]=useState<Record<number,number|null>>({});
   const pendingModels=(r:Receipt)=>r.lines.filter((l)=>!l.invoiceLine.variant && l.physicallyReceivedQty>0);
-  const eligible=(r:Receipt)=>admin && r.submittedBy.id!==user?.id &&
+  const eligible=(r:Receipt)=>admin && !invalidPrice(r) && r.submittedBy.id!==user?.id &&
     pendingModels(r).every((l)=>l.invoiceLine.newModel && can("catalogue.manage"));
   const assignments=(r:Receipt)=>pendingModels(r).flatMap(({invoiceLine:{id}})=>
     links[id] ? [{invoiceLineId:id,variantId:links[id]}] : []);
@@ -78,7 +85,7 @@ export default function ReceiptsPage({view}:{view:"receive"|"history"|"approve"}
   const invoices=useQuery({queryKey:["purchase-invoices"],queryFn:()=>api<Invoice[]>("/purchases/invoices"),enabled:enabled&&view==="receive"});
   const receipts=useQuery({queryKey:["goods-receipts"],queryFn:()=>api<Receipt[]>("/purchases/receipts"),enabled});
   const refresh=()=>{for(const key of ["purchase-invoices","goods-receipts","stock-summary","movements","availability","dashboard","supplier-profile","products","product","variant-search","stock-levels","brands","categories"]) void client.invalidateQueries({queryKey:[key]})};
-  const decision=useMutation({mutationFn:({receipt,decision,rejectionReason}:{receipt:Receipt;decision:string;rejectionReason?:string})=>api("/purchases/receipts/"+receipt.id+"/decision",{method:"POST",body:{decision,rejectionReason,links:decision==="APPROVE"?assignments(receipt):undefined}}),onSuccess:(_,input)=>{setMessage(input.decision==="APPROVE"?tr("Receipt approved. Stock updated."):input.decision==="RETURN"?tr("Sent back for correction."):tr("Receipt rejected."));refresh()}});
+  const decision=useMutation({mutationFn:({receipt,decision,rejectionReason}:{receipt:Receipt;decision:string;rejectionReason?:string})=>api("/purchases/receipts/"+receipt.id+"/decision",{method:"POST",body:{decision,rejectionReason,prices:decision==="APPROVE"?pricing(receipt):undefined,links:decision==="APPROVE"?assignments(receipt):undefined}}),onSuccess:(_,input)=>{setMessage(input.decision==="APPROVE"?tr("Receipt approved. Stock updated."):input.decision==="RETURN"?tr("Sent back for correction."):tr("Receipt rejected."));refresh()}});
   if(!enabled) return <p>{tr("Access denied")}</p>;
   const list=receipts.data??[];
   const available=invoices.data?.filter(i=>i.destinationGodown && ["OPEN","PARTIALLY_RECEIVED"].includes(i.status)&& i.lines.some(l=>l.outstandingQuantity>0)&&!i.lines.some(l=>l.pendingPhysicalQuantity>0))??[];
@@ -94,7 +101,7 @@ export default function ReceiptsPage({view}:{view:"receive"|"history"|"approve"}
     {view!=="receive" && !records.length && <p>{receipts.isLoading?tr("Loading…"):tr("No receipts here yet.")}</p>}
     <ApprovalList items={records} eligible={eligible} busy={decision.isPending} refresh={refresh}
       describe={(r)=>r.invoice.invoiceNumber+" · "+r.godown.name+" · +"+r.lines.reduce((total,l)=>total+l.usableQty,0)+" usable"}
-      approve={(r)=>api("/purchases/receipts/"+r.id+"/decision",{method:"POST",body:{decision:"APPROVE",links:assignments(r)}})}>
+      approve={(r)=>api("/purchases/receipts/"+r.id+"/decision",{method:"POST",body:{decision:"APPROVE",prices:pricing(r),links:assignments(r)}})}>
       {(r,saving)=><Card key={r.id}><div className="flex flex-wrap justify-between">
       <b>{r.invoice.supplier.name} · {r.invoice.invoiceNumber} · {r.godown.name}</b><Badge tone={r.status==="APPROVED"?"green":"amber"}>{r.status}</Badge></div>
       <p className="text-sm">{r.submittedBy.name} · {new Date(r.submittedAt).toLocaleString()} · {r.note}</p>
@@ -109,7 +116,26 @@ export default function ReceiptsPage({view}:{view:"receive"|"history"|"approve"}
           <VariantPicker value={links[line.id]??null} initialSearch={line.newModel?.name??""} onChange={(id)=>setLinks({...links,[line.id]:id})}/>
         </details>}
       </div>)}
+      {admin && canPrice && r.lines.some(l=>l.usableQty>0) && <details className="my-3 rounded-lg border border-gray-200 p-3" open={r.lines.some(l=>l.usableQty && !l.invoiceLine.variant?.listPrice && !l.invoiceLine.newModel?.sellingPrice)}>
+        <summary className="cursor-pointer font-semibold text-green-800">{tr("Check prices")} · {tr("Optional")}</summary>
+        <p className="my-2 text-sm">{tr("Buy is the supplier rate per piece. Leave Sell blank to keep the current price.")}</p>
+        {r.lines.filter(l=>l.usableQty>0).map(({invoiceLine:line})=>{
+          const key=r.id+"-"+line.id;
+          const current=line.variant?.listPrice ?? line.newModel?.sellingPrice;
+          return <div className="grid grid-cols-[minmax(0,1fr)_7rem] items-center gap-3 border-t border-gray-200 py-2" key={key}>
+            <div className="break-words">
+              <b>{line.variant?.product.name ?? line.newModel?.name ?? line.description}</b> {line.variant?.sku ?? line.newModel?.colour}
+              <p className="text-sm">{line.unitCost!=null ? tr("Buy ₹")+line.unitCost : tr("No rate on invoice")}</p>
+              {current && <p className="text-sm">{tr("Sell ₹")}{current}</p>}
+            </div>
+            <label>{tr("Sell ₹")}<input className={inputClass} inputMode="decimal" placeholder={current ?? "—"} disabled={saving}
+              value={prices[key]??""} onChange={e=>setPrices({...prices,[key]:e.target.value})}/></label>
+          </div>;
+        })}
+        {invalidPrice(r) && <p role="alert" className="text-red-700">{tr("Check the prices. Use rupees and up to two decimal places.")}</p>}
+      </details>}
       {admin && <div className="flex flex-wrap gap-2">{["APPROVE","RETURN","REJECT"].map((action,i)=><button key={action} disabled={saving||r.submittedBy.id===user?.id||(!i&&!eligible(r))} className={i?secondaryBtn:primaryBtn} onClick={()=>{
+        if (!i && !window.confirm(tr("Approve these records and update stock?")+" · "+r.invoice.invoiceNumber)) return;
         const reason=i?window.prompt(tr(i===1?"Reason for correction":"Reason for rejection"))?.trim():undefined;
         if(!i||reason)decision.mutate({receipt:r,decision:action,rejectionReason:reason});
       }}>{tr(["Approve receipt","Return for correction","Reject with reason"][i])}</button>)}</div>}

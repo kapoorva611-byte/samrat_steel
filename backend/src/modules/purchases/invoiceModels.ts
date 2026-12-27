@@ -1,3 +1,5 @@
+import { skuGenerator } from "../catalogue/sku.js";
+import { sellingPrice } from "./purchase.schemas.js";
 import { z } from "zod";
 import type { Prisma, PurchaseInvoiceLine } from "../../generated/prisma/client.js";
 import { AppError } from "../../errors.js";
@@ -11,7 +13,8 @@ export const invoiceModel = z.object({
   colour: z.string().trim().max(60).default(""),
   size: z.string().trim().max(60).default(""),
 });
-export type InvoiceModel = z.infer<typeof invoiceModel>;
+const savedModel = invoiceModel.extend({sellingPrice:sellingPrice.optional()});
+export type InvoiceModel = z.infer<typeof savedModel>;
 
 type Line = { supplierProductCode?: string | null; description?: string | null };
 const key = (value?: string | null) =>
@@ -20,7 +23,7 @@ export const sourceKey = (line: Line) => mappingKey(line)?.toUpperCase() || null
 
 export function draftFor(data: unknown, lineId: number) {
   const drafts = (data as { invoiceModels?: Record<string, unknown> } | null)?.invoiceModels;
-  return invoiceModel.safeParse(drafts?.[lineId]).data;
+  return savedModel.safeParse(drafts?.[lineId]).data;
 }
 
 export function checkProposals(lines: (Line & { newModel?: InvoiceModel })[]) {
@@ -88,6 +91,7 @@ export async function resolveInvoiceModels(
     select: { id: true, brandId: true, categoryId: true, name: true, modelCode: true, isActive: true,
       variants: { select: { id: true, isActive: true, sku: true, colour: true, colourCode: true, size: true } } },
   });
+  const generate = await skuGenerator(tx, products.flatMap(p => p.variants));
   const used = new Set(invoice.lines.map((l) => l.variantId));
   for (const line of lines) {
     const model = draftFor(invoice.extractionData, line.id);
@@ -139,8 +143,9 @@ export async function resolveInvoiceModels(
       }
       if (!variantId) {
         const variant = await tx.productVariant.create({ data: {
-          productId: product.id, sku: `SS-${product.id}-${product.variants.length + 1}`,
+          productId: product.id, sku: generate(product.id, product.variants.length + 1),
           colour: model.colour || null, size: model.size || null,
+          listPrice: model.sellingPrice ?? null,
         } });
         product.variants.push(variant);
         variantId = variant.id;

@@ -34,3 +34,5 @@ export function formatMoney(value: string | null) {
 export function formatReason(reason: string) {
   return reason.replaceAll("_", " ").toLowerCase();
 }
+
+export const validRupees = (value: string) => /^\d{1,10}(\.\d{1,2})?$/.test(value);

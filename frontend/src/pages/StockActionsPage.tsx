@@ -1,3 +1,4 @@
+import { useSearchParams } from "react-router-dom";
 import { useText } from "../language";
 import { useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -13,7 +14,10 @@ import { Badge, Card, EmptyState, ErrorText, Field, Loading, PageHeader, inputCl
 type Availability = { total: number; godowns: { godownId: number; godown: string; quantity: number }[] };
 function useAction(path: string) {
   const client = useQueryClient();
-  return useMutation({ mutationFn: (body: unknown) => api(path, { method: "POST", body }), onSuccess: () => client.invalidateQueries() });
+  return useMutation({
+    mutationFn: (body: unknown) => api(path, { method: "POST", body }),
+    onSuccess: () => client.invalidateQueries({predicate:q=>["stock-summary","stock-levels","availability","dashboard","products","variant-search","movements","transfers","stock-transfers"].includes(String(q.queryKey[0]))}),
+  });
 }
 function AvailabilityBox({ variantId }: { variantId: number | null }) {
   const tr = useText();
@@ -24,9 +28,17 @@ function AvailabilityBox({ variantId }: { variantId: number | null }) {
 function QuantityField({ value, onChange, label = "Quantity" }: { value: string; onChange: (value: string) => void; label?: string }) {
   return <Field label={label}><input required type="number" min="1" step="1" value={value} onChange={(event) => onChange(event.target.value)} className={inputClass}/></Field>;
 }
+function requestKey() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), b=>b.toString(16).padStart(2,"0")).join("");
+}
 function ReceiveForm() {
   const tr = useText();
-  const [variantId, setVariantId] = useState<number | null>(null); const [godownId, setGodownId] = useState(""); const [quantity, setQuantity] = useState(""); const [note, setNote] = useState(""); const mutation = useAction("/stock/receipts");
+  const [variantId, setVariantId] = useState<number | null>(null); const [godownId, setGodownId] = useState(""); const [quantity, setQuantity] = useState(""); const [note, setNote] = useState(""); const client = useQueryClient();
+  const [key, newKey] = useState(()=>requestKey());
+  const mutation = useMutation({
+    mutationFn:(body:unknown)=>api("/stock/receipts",{method:"POST",body,requestId:key}),
+    onSuccess:()=>{newKey(requestKey());void client.invalidateQueries({predicate:q=>["stock-summary","stock-levels","availability","dashboard","products","variant-search","movements"].includes(String(q.queryKey[0]))});}
+  });
   function submit(event: FormEvent) { event.preventDefault(); if (mutation.isPending || !variantId || !godownId) return; mutation.mutate({ variantId, godownId: Number(godownId), quantity: Number(quantity), note: note.trim() || undefined }, { onSuccess: () => { setQuantity(""); setNote(""); } }); }
   return <form onSubmit={submit} className="space-y-4"><VariantPicker value={variantId} onChange={setVariantId}/><GodownSelect label="Received into" value={godownId} onChange={setGodownId}/><QuantityField value={quantity} onChange={setQuantity}/><Field label="Delivery reference / note"><input value={note} onChange={(event) => setNote(event.target.value)} className={inputClass}/></Field><button type="submit" disabled={mutation.isPending || !variantId || !godownId} className={primaryBtn}>{mutation.isPending ? tr("Saving...") : tr("Receive verified stock")}</button><ErrorText error={mutation.error}/>{mutation.isSuccess && !quantity && <p role="status" className="text-green-800">{tr("Stock saved.")}</p>}</form>;
 }
@@ -73,8 +85,11 @@ function TransfersPanel({ isAdmin, assignedIds, userId }: { isAdmin: boolean; as
 export default function StockActionsPage() {
   const tr = useText();
   const { can, user } = useAuth(); const isAdmin = can("stock.manage"); const godowns = useGodowns();
+  const [params] = useSearchParams();
+  const adding = isAdmin && params.has("receive");
   const tabs = [...(isAdmin ? [{ key: "receive", label: tr("Receive verified stock") }] : []), ...(can("stock.transfer") ? [{ key: "transfer", label: tr("Transfer stock") }] : []), ...(isAdmin ? [{ key: "adjust", label: tr("Admin adjustment") }] : [])];
   const [tab, setTab] = useState<string | undefined>(tabs.find(item=>item.key==="transfer")?.key ?? tabs[0]?.key); const assignedIds = godowns.data?.map((godown) => godown.id) ?? [];
+  if (adding) return <div className="max-w-xl"><PageHeader title={tr("Add stock")} subtitle="Only enter goods you have counted."/><Card><ReceiveForm/></Card></div>;
   if (tabs.length === 0) return <PageHeader title={tr("Transfers and stock changes")} subtitle="You do not have access to stock changes."/>;
   return <div className="max-w-3xl"><PageHeader title={tr("Transfers")} subtitle="Dispatch when goods leave. Confirm receipt when they arrive."/><details className="mb-4"><summary>{isAdmin?tr("New transfer or stock correction"):tr("Start a transfer")}</summary><div className="mb-4 flex flex-wrap gap-2">{tabs.map((item) => <button key={item.key} onClick={() => setTab(item.key)} className={tab === item.key ? primaryBtn : secondaryBtn}>{tr(item.label)}</button>)}</div><Card>{tab === "receive" && isAdmin && <ReceiveForm/>}{tab === "transfer" && can("stock.transfer") && <TransferForm/>}{tab === "adjust" && isAdmin && <AdjustForm/>}</Card></details>{can("stock.transfer") && <TransfersPanel isAdmin={isAdmin} assignedIds={assignedIds} userId={user?.id}/>}</div>;
 }

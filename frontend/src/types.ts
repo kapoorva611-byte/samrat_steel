@@ -40,6 +40,7 @@ export type Variant = {
   dimensions: Dimensions | null;
   specifications: Spec[] | null;
   listPrice: string | null;
+  cost?: { purchasePrice: string } | null;
   reorderLevel: number;
   isActive: boolean;
 };
@@ -194,7 +195,7 @@ export type StockSummary = {
       libraryName?: string | null;
       size: string | null;
       totalUnits: number;
-      godowns: { godownId: number; godown: string; quantity: number }[];
+      godowns: { godownId: number; godown: string; quantity: number; reserved?:number }[];
     }[];
   }[];
 };

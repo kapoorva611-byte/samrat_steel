@@ -4,14 +4,18 @@ import multer from "multer";
 import { prisma } from "../../db.js";
 import type { Prisma } from "../../generated/prisma/client.js";
 import { AppError } from "../../errors.js";
-import { download, normal, readQuantities, sheetVariantIds } from "../spreadsheets.js";
+import { download, normal, readQuantities, sheetVariantIds, stockSheet } from "../spreadsheets.js";
 import { adjustInTransaction } from "./stock.service.js";
 
 export const stockImports = Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { files: 1, fileSize: 12 * 1024 * 1024 } });
-stockImports.get("/template", (_req,res) => download(res, "stock"));
+stockImports.get("/template", async (req,res) => {
+  if (req.query.prefill !== "1") return download(res, "stock");
+  const file = await stockSheet(prisma);
+  res.attachment("samrat-stock-count.xlsx").send(file);
+});
 
-type Input = { rowNumber: number; sku: string; quantity: number | null; error: string | null };
+type Input = { data?: Record<string,string>; rowNumber: number; sku: string; quantity: number | null; error: string | null };
 async function preview(db: Prisma.TransactionClient, godownId: number, mode: string, input: Input[]) {
   const location = await db.godown.findFirst({ where: { id: godownId, isActive: true } });
   if (!location) throw new AppError("Choose an active godown");
@@ -26,8 +30,10 @@ async function preview(db: Prisma.TransactionClient, godownId: number, mode: str
     const key = normal(variant.sku);
     bySku.set(key, bySku.has(key) ? null : variant);
   }
-  return input.map(({ rowNumber, sku, quantity, error }) => {
+  return input.map(({ rowNumber, sku, quantity, error, data }) => {
     const variant = bySku.get(normal(sku));
+    if (data?.["variant id"] && Number(data["variant id"]) !== variant?.id)
+      error ||= "The SKU and variant do not match. Download a fresh stock sheet.";
     const level = variant?.stockLevels[0];
     const current = level?.quantity ?? 0;
     const result = quantity === null ? null : mode === "ADD" ? current + quantity : quantity;

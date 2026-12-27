@@ -10,7 +10,7 @@ export class ApiError extends Error {
 function problem(res: Response, data: { error?: string; details?: { field: string; message: string }[] } | null) {
   if (data === null) {
     return new ApiError(
-      `The server gave an unexpected answer (status ${res.status}). Is the backend running?`,
+      "Could not reach the server. Please try again.",
       res.status
     );
   }
@@ -20,14 +20,29 @@ function problem(res: Response, data: { error?: string; details?: { field: strin
   return new ApiError([data.error ?? "Something went wrong", details].filter(Boolean).join(" - "), res.status);
 }
 
+async function request(path: string, options: RequestInit) {
+  if (typeof navigator !== "undefined" && navigator.onLine === false)
+    throw new ApiError("Connection lost", 0);
+  try {
+    const response = await fetch(`/api${path}`, options);
+    if (response.status === 401 && !path.startsWith("/auth/")) {
+      window.dispatchEvent(new Event("session-expired"));
+    }
+    return response;
+  } catch (error) {
+    if (options.signal?.aborted) throw error;
+    throw new ApiError("Could not reach the server. Please try again.", 0);
+  }
+}
+
 export async function api<T>(
   path: string,
-  options: { method?: string; body?: unknown; signal?: AbortSignal } = {}
+  options: { method?: string; requestId?: string; body?: unknown; signal?: AbortSignal } = {}
 ): Promise<T> {
-  const res = await fetch(`/api${path}`, {
+  const res = await request(path, {
     signal: options.signal,
     method: options.method ?? "GET",
-    headers: options.body ? { "Content-Type": "application/json" } : undefined,
+    headers: options.body ? { "Content-Type": "application/json", ...(options.requestId && {"Idempotency-Key":options.requestId}) } : undefined,
     body: options.body ? JSON.stringify(options.body) : undefined,
   });
   const data = await res.json().catch(() => null);
@@ -36,7 +51,7 @@ export async function api<T>(
 }
 
 export async function apiUpload<T>(path: string, form: FormData): Promise<T> {
-  const res = await fetch(`/api${path}`, { method: "POST", body: form });
+  const res = await request(path, { method: "POST", body: form });
   const data = await res.json().catch(() => null);
   if (!res.ok) throw problem(res, data);
   return data as T;

@@ -54,6 +54,25 @@
     outline-offset: 2px;
   }
 }
+/* Leave room for the location-aware navigation and the active bill. */
+main fieldset { min-inline-size: 0; }
+main :is(input,select,textarea) {max-width:100%}
+main :is(td,th) {overflow-wrap:anywhere}
+.phone-nav {padding-bottom:env(safe-area-inset-bottom)}
+@media screen and (max-width:1023px) {
+ main {padding-bottom:calc(5rem + env(safe-area-inset-bottom))!important;overflow-wrap:anywhere}
+ main.billing {padding-bottom:calc(9rem + env(safe-area-inset-bottom))!important}
+ main :is(button,summary) {min-height:44px;}
+ main :is(input,textarea,select) {min-width:0;font-size:16px}
+ main :is([class*="overflow-x-auto"],[class*="overflow-auto"]) {max-width:100%;overscroll-behavior-inline:contain}
+ .bill-bar {bottom:calc(3.5rem + env(safe-area-inset-bottom))}
+}
+@media screen and (max-height:480px) and (orientation: landscape){
+ .phone-nav{display:none}
+ .bill-bar{bottom:0}
+ main.billing{padding-bottom:5rem!important}
+}
+@media print{.bill-bar,.phone-nav{display:none!important}}
 
 @layer base {
   button:enabled, summary, select:enabled, input[type="checkbox"] { cursor: pointer; }
@@ -163,4 +182,15 @@ html:lang(hi) .text-xs { font-size: .875rem; line-height: 1.5; }
     box-shadow: none !important;
   }
   main > .brand-logo { break-after: avoid; }
+}
+@media print {
+  body.printing-order #root { display: none !important; }
+  body.printing-order #print-order {
+    display: block !important;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    color: #111;
+    background: white;
+    font: 14pt/1.7 "IBM Plex Sans", sans-serif;
+  }
 }

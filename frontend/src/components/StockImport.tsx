@@ -27,7 +27,11 @@ export default function StockImport() {
   function clear(){ preview.reset(); approve.reset() }
   return <Card className="mb-4"><h2 className="font-semibold text-green-800">{tr("Import stock from Excel/CSV")}</h2>
     <p className="my-3 text-sm">Opening balances are for uncounted items only. Add quantities increases an existing balance. For corrections, use Admin adjustment under Transfers.</p>
-    <a href="/api/stock/imports/template" className="text-sm text-green-800 underline">{tr("Download stock template")}</a>
+    <div className="flex flex-wrap items-center gap-3">
+      <a href="/api/stock/imports/template?prefill=1" className={secondaryBtn}>{tr("Download with product SKUs")}</a>
+      <a href="/api/stock/imports/template" className="text-sm text-green-800 underline">{tr("Download stock template")}</a>
+    </div>
+    <p className="mt-2 text-sm text-gray-600">{tr("In the filled sheet, enter quantities only. Leave uncounted items blank.")}</p>
     <fieldset disabled={preview.isPending||approve.isPending} className="my-3 flex flex-wrap items-end gap-3">
       <GodownSelect label="Destination godown" value={godown} onChange={value=>{clear();setGodown(value)}}/>
       <Field label="How to apply quantities"><select className={inputClass} value={mode} onChange={e=>{clear();setMode(e.target.value)}}>

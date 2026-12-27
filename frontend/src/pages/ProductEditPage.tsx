@@ -1,3 +1,4 @@
+import { PhotoColours } from "../components/PhotoColours";
 import { useText } from "../language";
 import { useRef, useState, type FormEvent } from "react";
 import { useNavigate, useParams } from "react-router-dom";
@@ -5,7 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, apiUpload } from "../api";
 import { useAuth } from "../auth";
 import { useBrandColours, useBrands, useCategories } from "../hooks";
-import { sampleImageId } from "../images";
+import { productPhotos, sampleImageId } from "../images";
 import type { Product, Variant } from "../types";
 import DimensionsInput, { dimensionsFromJson, dimensionsToPatch } from "../components/DimensionsInput";
 import ImagesPanel from "../components/ImagesPanel";
@@ -23,15 +24,17 @@ function useRefreshProduct() {
   };
 }
 
-function VariantEditor({ variant, productId, sampleId }: { variant: Variant; productId: number; sampleId: number | null }) {
+function VariantEditor({ variant, productId, sampleId, photos }: { photos: string[]; variant: Variant; productId: number; sampleId: number | null }) {
   const tr = useText();
   const refresh = useRefreshProduct();
   const fileRef = useRef<HTMLInputElement>(null);
 
   const [colourCode, setColourCode] = useState(variant.colourCode ?? "");
   const [colour, setColour] = useState(variant.colour ?? "");
+  const [showPhotos, setShowPhotos] = useState(false);
   const [swatchHex, setSwatchHex] = useState(variant.swatchHex ?? "");
   const [size, setSize] = useState(variant.size ?? "");
+  const {canPrice}=useAuth();
   const [price, setPrice] = useState(variant.listPrice ?? "");
   const [order,setOrder]=useState(variant.manufacturerAvailability??"UNCONFIRMED");
   const [reorder, setReorder] = useState(String(variant.reorderLevel));
@@ -45,7 +48,7 @@ function VariantEditor({ variant, productId, sampleId }: { variant: Variant; pro
           colour: colour.trim() || null,
           swatchHex: swatchHex.trim() || null,
           size: size.trim() || null,
-          listPrice: price.trim() || null,
+          ...(canPrice && price.trim() !== (variant.listPrice ?? "") && {listPrice: price.trim() || null}),
           reorderLevel: Number(reorder || 0),manufacturerAvailability:order,
         },
       }),
@@ -74,12 +77,12 @@ function VariantEditor({ variant, productId, sampleId }: { variant: Variant; pro
     onSuccess: refresh,
   });
 
-  const state = swatchState(variant.swatchHex, sampleId);
+  const state = swatchState(swatchHex, sampleId);
 
   return (
     <div className="rounded-lg border border-gray-200 p-4">
       <div className="flex items-start gap-4">
-        <Swatch size="lg" code={variant.colourCode} hex={variant.swatchHex} name={variant.colour} sampleImageId={sampleId} />
+        <Swatch size="lg" code={variant.colourCode} hex={swatchHex} name={variant.colour} sampleImageId={sampleId} />
         <div className={variant.isActive ? "" : "text-gray-400"}>
           <p className="font-medium">
             {[variant.colourCode, variant.colour, variant.size].filter(Boolean).join(" · ") || "Standard"}
@@ -108,9 +111,10 @@ function VariantEditor({ variant, productId, sampleId }: { variant: Variant; pro
         <Field label="Size or configuration">
           <input value={size} onChange={(e) => setSize(e.target.value)} className={inputClass} />
         </Field>
-        <Field label="Selling price (₹)">
+        {canPrice && <Field label="Selling price (₹)">
           <input inputMode="decimal" value={price} onChange={(e) => setPrice(e.target.value)} className={inputClass} />
-        </Field>
+          {variant.cost && <span className="text-sm text-gray-600">{tr("Purchase price (₹)")} {variant.cost.purchasePrice}</span>}
+        </Field>}
         <Field label="Warn when stock is below">
           <input type="number" min="0" step="1" value={reorder} onChange={(e) => setReorder(e.target.value)} className={inputClass} />
         </Field>
@@ -139,6 +143,10 @@ function VariantEditor({ variant, productId, sampleId }: { variant: Variant; pro
         </div>
       </div>
 
+      {!sampleId && photos.length > 0 && <details className="my-3" onToggle={e => setShowPhotos(e.currentTarget.open)}>
+        <summary className="cursor-pointer py-3 font-semibold text-green-800">{tr("Choose colour from photo")}</summary>
+        {showPhotos && <PhotoColours photos={photos} selected={swatchHex} choose={setSwatchHex}/>}
+      </details>}
       <input
         ref={fileRef}
         type="file"
@@ -324,7 +332,7 @@ function EditForm({ product }: { product: Product }) {
         </p>
         <div className="space-y-4">
           {product.variants.map((v) => (
-            <VariantEditor key={v.id} variant={v} productId={product.id} sampleId={sampleImageId(product.images, v.id)} />
+            <VariantEditor key={v.id} variant={v} productId={product.id} photos={productPhotos(product.images, [], v.id).map(p => p.medium)} sampleId={sampleImageId(product.images, v.id)} />
           ))}
         </div>
       </Card>

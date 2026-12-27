@@ -167,7 +167,7 @@ describe("catalogue upgrade: colour variants", () => {
   });
 
   it("edits a variant, and will not make it match another variant", async () => {
-    const agent = await loginWith(MANAGE);
+    const agent = await loginWith(MANAGE, "owner@example.test", "Admin");
     const created = await agent
       .post("/api/products")
       .send({ name: "A", brandId, categoryId, variants: [{ colourCode: "8" }, { colourCode: "23" }] })

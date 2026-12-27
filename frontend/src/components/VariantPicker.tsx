@@ -13,6 +13,7 @@ import Thumb from "./Thumb";
 type Option = {
   id: number;
   product: string;
+  listPrice: string | null;
   brand: string;
   label: string;
   sku: string;
@@ -53,6 +54,7 @@ export default function VariantPicker({
       .map((v) => ({
         id: v.id,
         product: p.name,
+        listPrice: v.listPrice,
         brand: p.brand.name,
         label: variantLabel(v),
         sku: v.sku,

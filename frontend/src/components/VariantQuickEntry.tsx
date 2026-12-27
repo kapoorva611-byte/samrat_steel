@@ -1,3 +1,4 @@
+import { useAuth } from "../auth";
 import { useText } from "../language";
 import { useState, type KeyboardEvent } from "react";
 import type { BrandColour } from "../types";
@@ -130,6 +131,7 @@ export default function VariantQuickEntry({
   palette: BrandColour[];
 }) {
   const tr = useText();
+  const {canPrice}=useAuth();
   const [mode, setMode] = useState<"codes" | "names">("codes");
   const [colourText, setColourText] = useState("");
   const [sizeText, setSizeText] = useState("");
@@ -212,7 +214,7 @@ export default function VariantQuickEntry({
             </button>
           </div>
         </div>
-        <div className="mt-3 flex flex-wrap items-center gap-3">
+        {canPrice && <div className="mt-3 flex flex-wrap items-center gap-3">
           <input
             value={bulkPrice}
             onChange={(e) => setBulkPrice(e.target.value)}
@@ -226,9 +228,9 @@ export default function VariantQuickEntry({
             onClick={() => onChange(rows.map((r) => ({ ...r, listPrice: bulkPrice.trim() })))}
             className={secondaryBtn}
           >
-            Apply to all
+            {tr("Apply to all")}
           </button>
-        </div>
+        </div>}
       </div>
 
       <div className="flex flex-wrap gap-3">
@@ -338,7 +340,7 @@ export default function VariantQuickEntry({
           </div>
 
           <div className="grid gap-3 sm:grid-cols-3">
-            <Field label="Selling price (₹)">
+            {canPrice && <Field label="Selling price (₹)">
               <input
                 inputMode="decimal"
                 pattern={PRICE_PATTERN}
@@ -347,7 +349,7 @@ export default function VariantQuickEntry({
                 onChange={(e) => set(selected, { listPrice: e.target.value })}
                 className={inputClass}
               />
-            </Field>
+            </Field>}
           </div>
 
           {row.colourCode.trim() && (
@@ -365,8 +367,8 @@ export default function VariantQuickEntry({
             <summary className="cursor-pointer text-sm text-green-700">More for this variant</summary>
             <div className="mt-3 space-y-3">
               <div className="grid gap-3 sm:grid-cols-3">
-                <Field label="SKU (made automatically if empty)">
-                  <input value={row.sku} onChange={(e) => set(selected, { sku: e.target.value })} className={inputClass} />
+                <Field label="Custom SKU (optional)">
+                  <input placeholder={tr("Automatic SKU")} maxLength={60} value={row.sku} onChange={(e) => set(selected, { sku: e.target.value })} className={inputClass} />
                 </Field>
                 <Field label="Warn when stock is below">
                   <input
@@ -378,7 +380,7 @@ export default function VariantQuickEntry({
                     className={inputClass}
                   />
                 </Field>
-                {canSeeCost && (
+                {canPrice && canSeeCost && (
                   <Field label="Purchase price (₹)">
                     <input
                       inputMode="decimal"

@@ -2,7 +2,7 @@ import { Router } from "express";
 import { prisma } from "../../db.js";
 import { Prisma } from "../../generated/prisma/client.js";
 import { AppError } from "../../errors.js";
-import { requirePermission } from "../../middleware/auth.js";
+import { canSetPrices, requirePermission } from "../../middleware/auth.js";
 import { validateBody } from "../../middleware/validate.js";
 import { assertDistinctOptions } from "./products.routes.js";
 import { updateVariantSchema } from "./product.schemas.js";
@@ -14,6 +14,7 @@ variantsRouter.patch("/:id", requirePermission("catalogue.manage"), validateBody
   if (!Number.isInteger(id) || id <= 0) throw new AppError("Invalid variant id");
 
   const b = req.body as ReturnType<typeof updateVariantSchema.parse>;
+  if (b.listPrice !== undefined && !canSetPrices(req.user!)) throw new AppError("Only Admin can set prices",403);
   if (Object.keys(b).length === 0) throw new AppError("Nothing to update");
 
   const current = await prisma.productVariant.findUnique({

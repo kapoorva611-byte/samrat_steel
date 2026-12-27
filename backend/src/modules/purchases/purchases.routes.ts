@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../../db.js";
-import { requireAnyPermission, requirePermission } from "../../middleware/auth.js";
+import { canSetPrices, requireAnyPermission, requirePermission } from "../../middleware/auth.js";
 import { validateBody } from "../../middleware/validate.js";
 import { assertAssignedGodown, isStockAdmin, visibleGodownIds } from "../inventory/godownAccess.js";
 import { draftFor } from "./invoiceModels.js";
@@ -94,6 +94,7 @@ purchasesRouter.get("/invoices", requireAnyPermission("purchases.manage", "stock
   });
   res.json(invoices.map((invoice) => ({
     ...invoice,
+    extractionData: undefined,
     lines: invoice.lines.map((line) => ({
       ...line,
       ...(!line.variantId && { newModel: draftFor(invoice.extractionData, line.id) }),
@@ -111,7 +112,7 @@ purchasesRouter.get("/invoices", requireAnyPermission("purchases.manage", "stock
 });
 
 purchasesRouter.post("/invoices", requirePermission("purchases.manage"), validateBody(invoiceSchema), async (req, res) => {
-  res.status(201).json(await createInvoice({ ...req.body, userId: req.user!.id }));
+  res.status(201).json(await createInvoice({ ...req.body, userId: req.user!.id, canPrice: canSetPrices(req.user!) }));
 });
 
 const destinationSchema = z.object({ destinationGodownId: z.number().int().positive() });
@@ -159,6 +160,7 @@ purchasesRouter.get("/receipts", requireAnyPermission("stock.request", "stock.ma
   });
   res.json(receipts.map((receipt) => ({
     ...receipt,
+    invoice: { ...receipt.invoice, extractionData: undefined },
     lines: receipt.lines.map((line) => ({
       ...line, invoiceLine: { ...line.invoiceLine, ...(!line.invoiceLine.variantId && {
         newModel: draftFor(receipt.invoice.extractionData, line.invoiceLineId),
@@ -170,5 +172,5 @@ purchasesRouter.get("/receipts", requireAnyPermission("stock.request", "stock.ma
 purchasesRouter.post("/receipts/:id/decision", requirePermission("stock.manage"), validateBody(goodsReceiptDecisionSchema), async (req, res) => {
   const receiptId = Number(req.params.id);
   if (!Number.isSafeInteger(receiptId) || receiptId <= 0) return res.status(400).json({ error: "Invalid receipt id" });
-  res.json(await decideGoodsReceipt({ ...req.body, receiptId, userId: req.user!.id, canManageCatalogue: req.user!.permissions.includes("catalogue.manage") }));
+  res.json(await decideGoodsReceipt({ ...req.body, receiptId, userId: req.user!.id, canPrice: canSetPrices(req.user!), canManageCatalogue: req.user!.permissions.includes("catalogue.manage") }));
 });

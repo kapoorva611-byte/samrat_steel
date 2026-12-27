@@ -1,4 +1,4 @@
-import { createContext, useContext, type ReactNode } from "react";
+import { createContext, useEffect, useContext, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError } from "./api";
 
@@ -15,6 +15,7 @@ type AuthValue = {
   loading: boolean;
   login: (email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
+  canPrice: boolean;
   can: (permission: string) => boolean;
 };
 
@@ -36,8 +37,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     retry: false,
   });
 
+  useEffect(() => {
+    function expire() {
+      void queryClient.cancelQueries();
+      queryClient.setQueryData(["me"], null);
+      queryClient.removeQueries({ predicate: q => q.queryKey[0] !== "me" });
+    }
+    window.addEventListener("session-expired",expire);
+    return () => window.removeEventListener("session-expired",expire);
+  },[queryClient]);
+
   async function login(email: string, password: string) {
     await api("/auth/login", { method: "POST", body: { email, password } });
+    queryClient.removeQueries({ predicate: q => q.queryKey[0] !== "me" });
     await queryClient.invalidateQueries({ queryKey: ["me"] });
   }
 
@@ -58,6 +70,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     loading: isLoading,
     login,
     logout,
+    canPrice: user?.role === "Admin" && user.permissions.includes("catalogue.manage"),
     can: (permission) => user?.permissions.includes(permission) ?? false,
   };
 

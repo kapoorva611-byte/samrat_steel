@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
 import { dirname } from "node:path";
 import sharp from "sharp";
+import { readInvoiceGrid } from "./invoiceGrid.js";
 import { AppError } from "../../errors.js";
 
 export type ExtractedPurchaseLine = {
@@ -139,7 +140,7 @@ function quantity(value?: string) {
 }
 
 // HSN identifies a tax classification, never a model or a variant.
-function parseLines(text: string): ExtractedPurchaseLine[] {
+function parseLines(text: string, ocr = false): ExtractedPurchaseLine[] {
   const lines: ExtractedPurchaseLine[] = [];
   let headers: string[] = [];
   const hsnTable = /\bHSN\b|total\s+qty/i.test(text);
@@ -162,7 +163,7 @@ function parseLines(text: string): ExtractedPurchaseLine[] {
     const hsn =
       hsnTable &&
       rawText.match(
-        /^(.{2,250}?)\s+(\d{6,8})\s+([\d,.]+)\s+(?:pcs?\.?|nos?\.?|units?|u|sets?|ea|pieces?)?\s*(?:Rs\.?|₹)?\s*([\d,.]+)(?:\s|$)/i,
+        /^(.{2,250}?)\s+([§$]?\d{6,9})[|)]?\s+([\d,.]+)\s+(?:(?:pcs?|nos?|units?|vu|u|sets?|ea|pieces?)\.?\s+)?(?:Rs\.?|₹)?\s*([\d,.]+)(?:\s|$)/i,
       );
     let description: string | undefined;
     let code: string | undefined;
@@ -174,14 +175,28 @@ function parseLines(text: string): ExtractedPurchaseLine[] {
       taxAmount: string | null = null;
     if (hsn) {
       description = hsn[1]!
-        .replace(/^[\s✓✔/\\*]+/, "")
+        .replace(/^[;:\s✓✔/\\*]+/, "")
         .replace(/^\d{1,3}[.)\s-]+\s*/, "")
         .trim();
       qty = quantity(hsn[3]);
       price = money(hsn[4]);
+      if (ocr) {
+        // Missing decimal points are common on photos. Without a verified
+        // column or arithmetic cross-check leave the value for review.
+        if (/^\d{4,}$/.test(hsn[3]!) || /^\d+,000$/.test(hsn[3]!)) qty = null;
+        if (/^\d{4,}$/.test(hsn[4]!)) price = null;
+        if (
+          hsn[2]!.length > 8 &&
+          !/\b(?:pcs?|nos?|units?|vu|u|sets?|ea|pieces?)\b/i.test(hsn[0].slice(hsn[1]!.length))
+        ) {
+          // A merged or corrupt tax code without a visible unit boundary.
+          qty = null;
+          price = null;
+        }
+      }
       const tail = rawText.slice(hsn[0].length).trim().split(/\s+/);
       // Only interpret numeric columns when the table provides matching headings.
-      if (/\bdiscount\b/i.test(text) && /\btaxable\b/i.test(text) && tail.length >= 3) {
+      if (!ocr && /\bdiscount\b/i.test(text) && /\btaxable\b/i.test(text) && tail.length >= 3) {
         discountAmount = money(tail[1]?.replace(/^-/, ""));
         lineSubtotal = money(tail[2]);
         if (/\bCGST\b/i.test(text) && /\bSGST\b/i.test(text) && tail.length === 7) {
@@ -191,10 +206,15 @@ function parseLines(text: string): ExtractedPurchaseLine[] {
         }
       }
     } else if (headers.length) {
+      if (hsnTable && (ocr || /\d{6,9}/.test(rawText))) continue;
       description = column(/description|particular|^product$|^item$/i);
       code = column(/^(?:sku|item\s*code|product\s*code|code)$/i);
       qty = quantity(column(/qty|quantity/i)?.split(/\s+/)[0]);
-      price = money(column(/^(?:rate|unit\s*price|price)$/i));
+      price = money(
+        column(
+          /^(?:rate|purchase\s*rate|unit\s*(?:price|cost|rate)|cost\s*price|price)(?:\s*\(?(?:₹|rs\.?|inr)\)?)?$/i,
+        ),
+      );
       total = money(column(/^(?:amount|line\s*total|total)$/i));
       if (!qty || (!description && !code)) {
         if (hsnTable) continue;
@@ -209,6 +229,7 @@ function parseLines(text: string): ExtractedPurchaseLine[] {
         code = undefined;
       }
     } else continue;
+    if (ocr && qty !== null && qty >= 1000000) qty = null;
     if (!description && !code) continue;
     lines.push({
       rowNumber: lines.length + 1,
@@ -262,7 +283,7 @@ export function parsePurchaseText(text: string, ocrUsed = false): ExtractedPurch
       (cgst && sgst ? (Number(cgst) + Number(sgst)).toFixed(2) : null),
     discountTotal: labeledMoney(text, ["discount total", "total discount"]) ?? money(totals?.[2]),
     invoiceTotal: labeledMoney(text, ["grand total", "invoice total", "total amount", "amount payable"]),
-    lines: parseLines(text),
+    lines: parseLines(text, ocrUsed),
   };
 }
 
@@ -274,7 +295,9 @@ export async function extractPurchaseInvoice(
   if (reading) throw new AppError("Another invoice is being read. Try again in a moment.", 429);
   reading = true;
   let worker: import("tesseract.js").Worker | undefined;
+  let usedOcr = false;
   async function scan(bytes: Buffer) {
+    usedOcr = true;
     if (!worker) {
       const { createWorker, OEM, PSM } = await import("tesseract.js");
       const langPath = dirname(
@@ -283,81 +306,156 @@ export async function extractPurchaseInvoice(
       worker = await createWorker("eng", OEM.LSTM_ONLY, { langPath, cacheMethod: "none", gzip: true });
       await worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_BLOCK, preserve_interword_spaces: "1" });
     }
-    const prepared = await sharp(bytes, { limitInputPixels: 40000000 })
+    const { data: prepared, info } = await sharp(bytes, { limitInputPixels: 40000000 })
       .rotate()
       .resize({ width: 2300, height: 3200, fit: "inside" })
       .grayscale()
       .normalize()
       .sharpen()
       .png()
-      .toBuffer();
-    const result = await worker.recognize(prepared, { rotateAuto: true });
-    return result.data.text;
+      .toBuffer({ resolveWithObject: true });
+    const result = await worker.recognize(prepared, { rotateAuto: true }, { blocks: true, text: true });
+    const invoice = parsePurchaseText(result.data.text, true);
+    if (Math.abs(result.data.rotateRadians ?? 0) > 0.01) return invoice;
+    const grid = await readInvoiceGrid(bytes, worker, result.data.blocks, info.width);
+    if (!grid) return invoice;
+    const { sellerText, billText, ...table } = grid;
+    const seller = extractSupplierDetails(sellerText);
+    const bill = parsePurchaseText(billText.replace(/\bBil\s+No\b/i, "Bill No"), true);
+    if (seller.name && /\b(?:ltd|limited|industries|traders|enterprises)\b/i.test(seller.name)) {
+      invoice.supplier = {
+        ...invoice.supplier,
+        name: seller.name,
+        gstin: seller.gstin ?? invoice.supplier.gstin,
+      };
+    }
+    invoice.invoiceNumber ??= bill.invoiceNumber;
+    invoice.invoiceDate ??= bill.invoiceDate;
+    // Two equal GST components are accepted only when a printed component
+    // independently reconciles with the printed net and final bill values.
+    if (
+      table.subtotal &&
+      invoice.invoiceTotal &&
+      /\bCGST\b/i.test(invoice.rawText) &&
+      /\bSGST\b/i.test(invoice.rawText)
+    ) {
+      const difference =
+        Math.round(Number(invoice.invoiceTotal) * 100) - Math.round(Number(table.subtotal) * 100);
+      const taxRows = invoice.rawText
+        .split("\n")
+        .filter((row) => /\b(?:CGST|SGST)\b/i.test(row) && row.includes("%"));
+      const verified = taxRows.some((row) => {
+        const last = row.match(/(\d[\d,]*)[. ](\d\d)\s*$/);
+        return last && 2 * Number(last[1]!.replaceAll(",", "") + last[2]) === difference;
+      });
+      if (taxRows.length === 2 && verified) invoice.taxTotal = (difference / 100).toFixed(2);
+    }
+    return { ...invoice, ...table };
   }
   try {
-    if (mime !== "application/pdf") return parsePurchaseText(await scan(buffer), true);
+    if (mime !== "application/pdf") return await scan(buffer);
     const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
     const task = getDocument({ data: new Uint8Array(buffer), useSystemFonts: true, maxImageSize: 40000000 });
-    const pages: string[] = [];
+    const pages: ExtractedPurchaseInvoice[] = [];
     try {
       const pdf = await task.promise;
       if (pdf.numPages > 25)
         throw new AppError("This PDF has more than 25 pages. Attach it and enter the lines manually.");
-      for (let n = 1; n <= pdf.numPages; n++) {
+      async function readPage(n: number) {
         const page = await pdf.getPage(n);
-        const content = await page.getTextContent();
-        const items = content.items
-          .flatMap((item) =>
-            "str" in item && item.str.trim()
-              ? [
-                  {
-                    text: item.str.trim(),
-                    x: item.transform[4]!,
-                    y: item.transform[5]!,
-                    width: item.width,
-                  },
-                ]
-              : [],
-          )
-          .sort((a, b) => b.y - a.y);
-        const groups: (typeof items)[] = [];
-        for (const item of items) {
-          const last = groups.at(-1);
-          if (last && Math.abs(last[0]!.y - item.y) <= 2.5) last.push(item);
-          else groups.push([item]);
+        try {
+          const content = await page.getTextContent();
+          const items = content.items
+            .flatMap((item) =>
+              "str" in item && item.str.trim()
+                ? [
+                    {
+                      text: item.str.trim(),
+                      x: item.transform[4]!,
+                      y: item.transform[5]!,
+                      width: item.width,
+                    },
+                  ]
+                : [],
+            )
+            .sort((a, b) => b.y - a.y);
+          const groups: (typeof items)[] = [];
+          for (const item of items) {
+            const last = groups.at(-1);
+            if (last && Math.abs(last[0]!.y - item.y) <= 2.5) last.push(item);
+            else groups.push([item]);
+          }
+          let text = groups
+            .map((line) =>
+              line
+                .sort((a, b) => a.x - b.x)
+                .map(
+                  (item, i) =>
+                    (i && item.x - line[i - 1]!.x - line[i - 1]!.width > 6 ? "    " : " ") + item.text,
+                )
+                .join("")
+                .trim(),
+            )
+            .join("\n");
+          if (!parseLines(text).length && (text.length < 40 || !/\b(?:qty|quantity|hsn)\b/i.test(text))) {
+            const { createCanvas } = await import("@napi-rs/canvas");
+            const base = page.getViewport({ scale: 1 });
+            const viewport = page.getViewport({ scale: Math.min(2300 / base.width, 3200 / base.height) });
+            const canvas = createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
+            await page.render({
+              canvas: canvas as never,
+              canvasContext: canvas.getContext("2d") as never,
+              viewport,
+            }).promise;
+            const scanned = await scan(canvas.toBuffer("image/png"));
+            if (scanned.lines.length || scanned.rawText.length > text.length) return scanned;
+          }
+          return parsePurchaseText(text);
+        } finally {
+          page.cleanup();
         }
-        let text = groups
-          .map((line) =>
-            line
-              .sort((a, b) => a.x - b.x)
-              .map(
-                (item, i) =>
-                  (i && item.x - line[i - 1]!.x - line[i - 1]!.width > 6 ? "    " : " ") + item.text,
-              )
-              .join("")
-              .trim(),
-          )
-          .join("\n");
-        if (text.length < 40 || (!parseLines(text).length && !/\b(?:qty|quantity|hsn)\b/i.test(text))) {
-          const { createCanvas } = await import("@napi-rs/canvas");
-          const base = page.getViewport({ scale: 1 });
-          const viewport = page.getViewport({ scale: Math.min(2300 / base.width, 3200 / base.height) });
-          const canvas = createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
-          await page.render({
-            canvas: canvas as never,
-            canvasContext: canvas.getContext("2d") as never,
-            viewport,
-          }).promise;
-          const scanned = await scan(canvas.toBuffer("image/png"));
-          if (parseLines(scanned).length || scanned.trim().length > text.length) text = scanned;
+      }
+      for (let n = 1; n <= pdf.numPages; n++) {
+        try {
+          pages.push(await readPage(n));
+        } catch {
+          // Retry just this page with a fresh worker. Never accept a partial read silently.
+          await worker?.terminate();
+          worker = undefined;
+          pages.push(await readPage(n));
         }
-        pages.push(text);
-        page.cleanup();
+        await new Promise<void>((resolve) => setImmediate(resolve));
       }
     } finally {
       await task.destroy();
     }
-    return parsePurchaseText(pages.join("\n"), !!worker);
+    if (pages.length === 1) return pages[0]!;
+    const invoice = parsePurchaseText(pages.map((page) => page.rawText).join("\n"), usedOcr);
+    if (!usedOcr) return invoice;
+    // A digital continuation page may rely on column headings on a previous page.
+    // Preserve the combined text parser for consecutive digital pages.
+    const sections: ExtractedPurchaseInvoice[] = [];
+    let digital: string[] = [];
+    for (const page of pages) {
+      if (!page.ocrUsed) {
+        digital.push(page.rawText);
+        continue;
+      }
+      if (digital.length) sections.push(parsePurchaseText(digital.join("\n")));
+      digital = [];
+      sections.push(page);
+    }
+    if (digital.length) sections.push(parsePurchaseText(digital.join("\n")));
+    invoice.lines = sections.flatMap((p) => p.lines).map((line, i) => ({ ...line, rowNumber: i + 1 }));
+    if (pages[0]?.ocrUsed) invoice.supplier = pages[0].supplier;
+    invoice.invoiceNumber ??= pages[0]?.invoiceNumber ?? null;
+    invoice.invoiceDate ??= pages[0]?.invoiceDate ?? null;
+    const parts = sections.filter((page) => page.lines.length);
+    invoice.printedQuantity =
+      parts.length && parts.every((p) => p.printedQuantity)
+        ? parts.reduce((sum, p) => sum + p.printedQuantity!, 0)
+        : (parts.at(-1)?.printedQuantity ?? null);
+    return invoice;
   } finally {
     reading = false;
     await worker?.terminate();

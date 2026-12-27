@@ -1,3 +1,4 @@
+import { skuGenerator } from "./sku.js";
 import { createHash, randomUUID } from "node:crypto";
 import { Router } from "express";
 import multer from "multer";
@@ -5,7 +6,7 @@ import { z } from "zod";
 import { prisma } from "../../db.js";
 import { Prisma } from "../../generated/prisma/client.js";
 import { AppError } from "../../errors.js";
-import { requirePermission } from "../../middleware/auth.js";
+import { canSetPrices, requirePermission } from "../../middleware/auth.js";
 import { validateBody } from "../../middleware/validate.js";
 import { randomUUID as uuid } from "node:crypto";
 import { stagePhotos } from "./catalogueMedia.js";
@@ -38,7 +39,7 @@ const reviewImageSelect = {
   rejectedReason: true,
 } as const;
 import { download, assertSheet, normal } from "../spreadsheets.js";
-import { catalogueIndex, planCatalogue, type Proposal } from "./catalogueSheet.js";
+import { catalogueIndex, planCatalogue, updateChoices, type Proposal } from "./catalogueSheet.js";
 
 catalogueImportsRouter.get("/template", requirePermission("catalogue.manage"), (_req, res) =>
   download(res, "catalogue"),
@@ -89,11 +90,15 @@ catalogueImportsRouter.post(
             rowNumbers?: number[];
             productId?: number;
             newVariants?: number;
+            currentVersion?: string|null;
+            variantVersion?: string|null;
           } | null;
           return (
             info?.rowNumbers &&
             info.productId === row.matchInfo.productId &&
             info.newVariants === row.matchInfo.newVariants &&
+            info.currentVersion === row.matchInfo.currentVersion &&
+            info.variantVersion === row.matchInfo.variantVersion &&
             prior[i]!.error === row.error
           );
         })
@@ -139,8 +144,8 @@ catalogueImportsRouter.post(
 );
 
 catalogueImportsRouter.get("/", requirePermission("catalogue.manage"), async (_req, res) => {
-  res.json(
-    await prisma.catalogueImport.findMany({
+  const [batches, remaining] = await Promise.all([
+    prisma.catalogueImport.findMany({
       orderBy: { uploadedAt: "desc" },
       select: {
         id: true,
@@ -154,7 +159,13 @@ catalogueImportsRouter.get("/", requirePermission("catalogue.manage"), async (_r
         _count: { select: { rows: true, images: true } },
       },
     }),
-  );
+    prisma.catalogueImportRow.groupBy({
+      by: ["importId"], where: { status: { in: ["PENDING", "ERROR", "APPROVED"] } },
+      _count: true,
+    }),
+  ]);
+  const counts = new Map(remaining.map(r => [r.importId, r._count]));
+  res.json(batches.map(b => ({ ...b, remaining: counts.get(b.id) ?? 0 })));
 });
 // Private suggestions stay separate from the approved images returned to staff.
 catalogueImportsRouter.get("/pending-photos", requirePermission("catalogue.manage"), async (_req, res) => {
@@ -164,23 +175,33 @@ catalogueImportsRouter.get("/pending-photos", requirePermission("catalogue.manag
       rightsStatus: { not: "REJECTED" },
       proposedProductId: { not: null },
       confidence: { in: ["HIGH", "MEDIUM"] },
-      duplicateOfImageId: null,
+      // Identical printed chips can belong to different models. Reuse their stored bytes.
+      OR: [{ duplicateOfImageId: null }, {
+        proposedVariantId: { not: null }, extractionMetadata: { path: ["kind"], equals: "sample" },
+      }],
       importBatch: { status: { in: ["COMPLETED", "PARTIALLY_IMPORTED"] } },
     },
     select: {
       id: true, importId: true, contentHash: true, sourcePage: true, sourceSheet: true,
       extractionMetadata: true,
       proposedProduct: { select: { id: true, name: true, modelCode: true, brand: { select: { name: true } } } },
-      proposedVariant: { select: { id: true, productId: true, sku: true, colourCode: true } },
+      proposedVariant: { select: { id: true, productId: true, sku: true, colourCode: true,
+        images: { where: { kind: "COLOUR_SAMPLE", approvalStatus: "APPROVED" }, select: { id: true }, take: 1 },
+      } },
     },
     orderBy: [{ importId: "desc" }, { id: "asc" }],
   });
+  const offered = new Set<number>();
   const photos = images.flatMap((image) => {
     const { proposedProduct: product, proposedVariant: variant } = image;
     const meta = image.extractionMetadata as { kind?: string; code?: string; anchor?: { row?: number } };
     // PDF crops have an explicit kind. Workbook photos have a matching row anchor.
     if (!product || (variant && variant.productId !== product.id)) return [];
     const sample = meta?.kind === "sample" && !!variant?.colourCode && normal(variant.colourCode) === normal(meta.code);
+    if (sample && variant) {
+      if (variant.images.length || offered.has(variant.id)) return [];
+      offered.add(variant.id);
+    }
     if (!sample && meta?.kind !== "photo" && !(meta?.kind == null && meta?.anchor?.row)) return [];
     return [{
       id: image.id, importId: image.importId, revision: image.contentHash,
@@ -322,7 +343,8 @@ catalogueImportsRouter.post(
   },
 );
 
-const reviewSchema = z.object({
+const reviewSchema = updateChoices.extend({
+  previewOnly: z.boolean().optional(),
   decision: z.enum(["CREATE", "UPDATE", "REJECT"]),
   reviewedData: z.record(z.string(), z.unknown()).optional(),
   allowPossibleDuplicate: z.boolean().optional(),
@@ -339,19 +361,44 @@ catalogueImportsRouter.patch(
     if (!row) throw new AppError("Import row not found", 404);
     if (row.rowKey.startsWith("pdf-") && req.body.decision !== "REJECT")
       throw new AppError("Check PDF proposals on the PDF review screen");
-    if (row.rowKey.startsWith("ai-") || (row.error && req.body.decision !== "REJECT"))
+    const resolving = req.body.previewOnly && req.body.targetProductId && (row.matchInfo as {canLink?:boolean})?.canLink;
+    if (row.rowKey.startsWith("ai-") || (row.error && req.body.decision !== "REJECT" && !resolving))
       throw new AppError("Correct the file and upload it again");
     if (req.body.reviewedData && JSON.stringify(req.body.reviewedData) !== JSON.stringify(row.extractedData))
       throw new AppError("Correct the spreadsheet and upload again");
     if (row.status === "IMPORTED") throw new AppError("Imported rows cannot be edited", 409);
-    const result = await prisma.catalogueImportRow.update({
-      where: { id: rowId, status: { not: "IMPORTED" } },
-      data: {
-        ...req.body,
-        reviewedById: req.user!.id,
-        reviewedAt: new Date(),
-        status: req.body.decision === "REJECT" ? "REJECTED" : "APPROVED",
-      },
+    const result = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM catalogue_imports WHERE id=${importId} FOR UPDATE`;
+      const {decision,decisionNote,previewOnly}=req.body;
+      let updated: Prisma.InputJsonObject | undefined;
+      if(decision!=="REJECT"){
+        const proposed=row.extractedData as unknown as Proposal;
+        const prior=row.matchInfo as {productId:number|null;currentVersion?:string;variantVersion?:string;rowNumbers?:number[]};
+        if(!prior.rowNumbers) throw new AppError("Upload a new spreadsheet first.");
+        const options=updateChoices.parse(req.body);
+        const match=await catalogueIndex(tx,[proposed],options.targetProductId?[options.targetProductId]:[]);
+        const info=match(proposed,options);
+        if(!previewOnly){
+          if(info.productId!==prior.productId || (info.productId && (decision!=="UPDATE" ||
+            info.review.currentVersion!==prior.currentVersion || info.review.variantVersion!==prior.variantVersion)))
+            throw new AppError("Refresh the match and check this product again.",409);
+          if(info.review.assignment && options.assignOption==null)
+            throw new AppError("Choose how to handle the unlabelled stock.");
+        }
+        updated=JSON.parse(JSON.stringify({...info.review,productId:info.productId,newVariants:info.additions.length,
+          newBrand:!info.brandId,newCategory:!info.categoryId,rowNumbers:prior.rowNumbers}));
+      }
+      return tx.catalogueImportRow.update({
+        where: { id: rowId, status: row.status, reviewedAt: row.reviewedAt },
+        data: {
+          ...(updated && {matchInfo:updated,error:null}),
+          decision: previewOnly ? null : decision,
+          decisionNote,
+          reviewedById: req.user!.id,
+          reviewedAt: new Date(),
+          status: decision==="REJECT"?"REJECTED":previewOnly?"PENDING":"APPROVED",
+        },
+      });
     });
     res.json(result);
   },
@@ -371,7 +418,7 @@ catalogueImportsRouter.post("/:id/finalize", requirePermission("catalogue.manage
         throw new AppError("Use a spreadsheet to import products");
       const bulk = !pdf && req.body?.approveAll === true;
       if (pdf && req.body?.approveAll !== true) throw new AppError("Confirm the verified models");
-      const rows = await tx.catalogueImportRow.findMany({
+      const candidates = await tx.catalogueImportRow.findMany({
         where: {
           importId: id,
           status: { in: bulk ? ["PENDING", "APPROVED"] : ["APPROVED"] },
@@ -380,22 +427,29 @@ catalogueImportsRouter.post("/:id/finalize", requirePermission("catalogue.manage
         },
         orderBy: { id: "asc" },
       });
+      // Bulk approval cannot accept changes to existing product details.
+      const rows=candidates.filter(row=>row.status==="APPROVED" || !(row.matchInfo as {requiresReview?:boolean}).requiresReview);
       if (!rows.length) return { imported: 0, status: batch.status };
       // Recheck model identities under a write lock, including concurrent manual changes.
       await tx.$executeRaw`LOCK TABLE brands, categories, products, product_variants IN SHARE ROW EXCLUSIVE MODE`;
-      const match = await catalogueIndex(tx, rows.map(row => ((pdf && row.reviewedData) || row.extractedData) as unknown as Proposal));
-      const plans = rows.map((row) => {
+      const choices=rows.map(row=>updateChoices.parse(row.matchInfo));
+      const match = await catalogueIndex(tx, rows.map(row => ((pdf && row.reviewedData) || row.extractedData) as unknown as Proposal),
+        choices.flatMap(option=>option.targetProductId?[option.targetProductId]:[]));
+      const plans = rows.map((row,index) => {
         const data = ((pdf && row.reviewedData) || row.extractedData) as unknown as Proposal;
         if (!data.brand || !data.category || !Array.isArray(data.specifications))
           throw new AppError("This preview predates spreadsheet validation. Upload a corrected sheet.");
-        const info = match(data);
+        const options=choices[index]!;
+        const info = match(data,options);
         const prior = row.matchInfo as {
           productId: number | null;
           newVariants: number;
           currentVersion?: string;
-          overwrite?: string[];
+          variantVersion?: string;
         };
-        if (pdf && prior.overwrite?.length && prior.currentVersion !== info.product?.updatedAt.toISOString())
+        if (info.productId && (info.review.requiresReview || options.overwrite.length || prior.currentVersion) &&
+            ((info.review.requiresReview && row.status!=="APPROVED") || prior.currentVersion!==info.review.currentVersion ||
+             prior.variantVersion!==info.review.variantVersion || (info.review.assignment && options.assignOption==null)))
           throw new AppError("Details changed since preview. Check " + data.name + " again.", 409);
         if (info.productId !== prior.productId || info.additions.length !== prior.newVariants)
           throw new AppError(
@@ -404,23 +458,17 @@ catalogueImportsRouter.post("/:id/finalize", requirePermission("catalogue.manage
               : "Catalogue changed since preview. Upload the file again to refresh row " + row.rowKey,
             409,
           );
-        return { row, data, info, overwrite: pdf ? (prior.overwrite ?? []) : [] };
+        return { row, data, info, overwrite:options.overwrite.filter(field=>field in info.review.changes || field==="variants") };
       });
-      if (
-        pdf &&
-        plans.some((p, i) =>
-          plans
-            .slice(0, i)
-            .some(
-              (other) =>
-                sameModel(p.data, other.data) ||
-                (p.info.productId && other.info.productId === p.info.productId),
-            ),
-        )
-      )
+      const ids=plans.flatMap(p=>p.info.productId?[p.info.productId]:[]);
+      const previouslyImported=ids.length && await tx.catalogueImportRow.findFirst({
+        where:{importId:id,status:"IMPORTED",resultProductId:{in:ids}},select:{id:true},
+      });
+      if (previouslyImported || new Set(ids).size!==ids.length || (pdf && plans.some((p, i) =>
+        plans.slice(0, i).some(other=>sameModel(p.data,other.data)))))
         throw new AppError("Repeated model. Skip or correct the duplicate before approval.", 409);
       const brands = new Map(plans.map((p) => [normal(p.data.brand), p.data.brand]));
-      const categories = new Map(plans.map((p) => [normal(p.data.category), p.data.category]));
+      const categories = new Map(plans.filter(p=>!p.info.productId||p.overwrite.includes("category")).map((p) => [normal(p.data.category), p.data.category]));
       for (const plan of plans) {
         if (plan.info.brandId) brands.delete(normal(plan.data.brand));
         if (plan.info.categoryId) categories.delete(normal(plan.data.category));
@@ -434,10 +482,13 @@ catalogueImportsRouter.post("/:id/finalize", requirePermission("catalogue.manage
 
       const links: { id: number; product: number }[] = [];
       const variants: Prisma.ProductVariantCreateManyInput[] = [];
+      const generate = await skuGenerator(tx, plans.flatMap(({ info }) => [
+        ...(info.product?.variants ?? []), ...info.additions,
+      ]));
       for (const { row, data, info, overwrite } of plans) {
         const brandId = info.brandId ?? createdBrands.find((b) => normal(b.name) === normal(data.brand))!.id;
         const categoryId =
-          info.categoryId ?? createdCategories.find((b) => normal(b.name) === normal(data.category))!.id;
+          (info.product && !overwrite.includes("category") ? info.product.categoryId : info.categoryId) ?? createdCategories.find((b) => normal(b.name) === normal(data.category))!.id;
         const productId =
           info.productId ??
           (
@@ -454,10 +505,12 @@ catalogueImportsRouter.post("/:id/finalize", requirePermission("catalogue.manage
               select: { id: true },
             })
           ).id;
-        if (info.productId && overwrite.length)
+        if (info.productId && overwrite.some(field=>field!=="variants"))
           await tx.product.update({
             where: { id: productId },
             data: {
+              ...(overwrite.includes("name") && {name:data.name}),
+              ...(overwrite.includes("category") && {categoryId}),
               ...(overwrite.includes("description") && data.description && { description: data.description }),
               ...(overwrite.includes("modelCode") && data.modelCode && { modelCode: data.modelCode }),
               ...(overwrite.includes("series") && data.series && { series: data.series }),
@@ -465,15 +518,24 @@ catalogueImportsRouter.post("/:id/finalize", requirePermission("catalogue.manage
                 data.specifications.length > 0 && { specifications: data.specifications }),
             },
           });
+        // Only enrich descriptive fields. Keep each existing SKU, price and stock owner.
+        for(const change of info.review.variantChanges){
+          if(change.index!==info.review.assignOption && !overwrite.includes("variants")) continue;
+          await tx.productVariant.update({
+            where:{id:change.id,productId,isActive:true},
+            data:change.fields,
+          });
+        }
         links.push({ id: row.id, product: productId });
         info.additions.forEach((v, index) =>
           variants.push({
             ...v,
             productId,
-            sku: v.sku ?? "CAT-" + productId + "-" + row.id + "-" + (index + 1),
+            sku: v.sku || generate(productId, (info.product?.variants.length ?? 0) + index + 1),
           }),
         );
       }
+      if (!canSetPrices(req.user!) && variants.some(v => v.listPrice != null)) throw new AppError("Only Admin can set prices", 403);
       const created = await tx.productVariant.createManyAndReturn({ data: variants, select: { id: true } });
       await tx.$executeRaw`UPDATE catalogue_import_rows AS r SET status='IMPORTED',
       decision=CASE WHEN r."matchInfo"->>'productId' IS NULL THEN 'CREATE'::"CatalogueImportDecision" ELSE 'UPDATE'::"CatalogueImportDecision" END,

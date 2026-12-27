@@ -1,3 +1,5 @@
+import {salesRouter} from "./modules/sales/sales.routes.js";
+import { gzip } from "node:zlib";
 import express from "express";
 import { brandsRouter } from "./modules/catalogue/brands.routes.js";
 import { brandColoursRouter } from "./modules/catalogue/colours.routes.js";
@@ -18,6 +20,31 @@ import { catalogueImportsRouter } from "./modules/catalogue/catalogueImports.rou
 
 export const app = express();
 
+app.disable("x-powered-by");
+app.use("/api", (_req, res, next) => {
+  res.set("Cache-Control", "private, no-store");
+  next();
+});
+// Compress larger list responses. Authentication, uploads and file streams bypass this.
+app.use(["/api/products", "/api/stock", "/api/dashboard"], (req, res, next) => {
+  if (req.method !== "GET") return next();
+  res.vary("Accept-Encoding");
+  if (req.get("Accept-Encoding") && req.acceptsEncodings("gzip", "identity") === "gzip") {
+    const send = res.send.bind(res);
+    res.send = (body) => {
+      if (typeof body !== "string" || body.length < 1024 || res.statusCode !== 200 ||
+          !String(res.get("Content-Type")).includes("application/json")) return send(body);
+      gzip(body, { level: 4 }, (error, bytes) => {
+        if (res.destroyed) return;
+        if (error) return void send(body);
+        res.set("Content-Encoding", "gzip");
+        send(bytes);
+      });
+      return res;
+    };
+  }
+  next();
+});
 app.use(express.json());
 app.use(cookieParser());
 
@@ -35,6 +62,7 @@ app.use("/api/images", requireAuth, imageFilesRouter);
 app.use("/api/variants", requireAuth, variantsRouter);
 app.use("/api/godowns", requireAuth, godownsRouter);
 app.use("/api/stock", requireAuth, stockRouter);
+app.use("/api/sales", requireAuth, salesRouter);
 app.use("/api/purchases", requireAuth, purchasesRouter);
 app.use("/api/dashboard", requireAuth, dashboardRouter);
 app.use("/api/users", requireAuth, usersRouter);

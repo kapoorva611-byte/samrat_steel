@@ -1,3 +1,4 @@
+import {SheetUpdate, type ReviewInfo} from "../components/CatalogueUpdate";
 import { useText } from "../language";
 import { usePendingPhotos } from "../hooks";
 import PhotoReview from "../components/PhotoReview";
@@ -5,7 +6,7 @@ import PdfReview, { PdfUpload, type PdfBatch } from "../components/PdfReview";
 import { Link, useSearchParams } from "react-router-dom";
 import { useAuth } from "../auth";
 import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, apiUpload } from "../api";
 import { Card, ErrorText, PageHeader, primaryBtn, secondaryBtn } from "../components/ui";
 
@@ -22,7 +23,8 @@ type ImportRow = {
     specifications?: { label: string; value: string }[];
     variants?: { sku?: string; colour?: string; colourCode?: string; size?: string; listPrice?: string }[];
   };
-  matchInfo: {
+  reviewedAt: string | null;
+  matchInfo: ReviewInfo & {
     productId: number | null;
     newVariants: number;
     newBrand: boolean;
@@ -50,6 +52,8 @@ type Batch = {
   id: number;
   sourceName: string;
   status: string;
+  sourceType: string;
+  remaining: number;
   uploadedAt: string;
   rows: ImportRow[];
   images: ImportImage[];
@@ -61,7 +65,11 @@ export default function CatalogueImportsPage() {
   const pending = usePendingPhotos();
   const [params, setParams] = useSearchParams();
   const pdf = params.has("pdf");
-  const [selected, setSelected] = useState<number | null>(null);
+  const selected = Number(params.get("batch"));
+  function setSelected(id: number, isPdf = pdf) {
+    setParams(isPdf ? { pdf: "1", batch: String(id) } : { batch: String(id) });
+    setLimit(50);
+  }
   const [file, setFile] = useState<File | null>(null);
   const [productIds, setProductIds] = useState<Record<number, string>>({});
   const [variantIds, setVariantIds] = useState<Record<number, string>>({});
@@ -72,7 +80,9 @@ export default function CatalogueImportsPage() {
     queryKey: ["catalogue-imports"],
     queryFn: () => api<Omit<Batch, "rows" | "images">[]>("/catalogue-imports"),
   });
-  const currentId = selected ?? batches.data?.[0]?.id ?? null;
+  const currentId = Number.isSafeInteger(selected) && selected > 0 ? selected :
+    batches.data?.find(b => (b.sourceType === "application/pdf") === pdf)?.id ?? null;
+  const matching = useIsMutating({mutationKey:["catalogue-match",currentId]}) > 0;
   const batch = useQuery({
     queryKey: ["catalogue-import", currentId],
     queryFn: () => api<Batch & PdfBatch>(`/catalogue-imports/${currentId}?compact=true`),
@@ -84,7 +94,7 @@ export default function CatalogueImportsPage() {
     client.invalidateQueries({ queryKey: ["pending-photos"] });
     client.invalidateQueries({ queryKey: ["product-images"] });
     client.invalidateQueries({ queryKey: ["catalogue-imports"] });
-    client.invalidateQueries({ queryKey: ["catalogue-import", currentId] });
+    return client.invalidateQueries({ queryKey: ["catalogue-import", currentId] });
   };
   const upload = useMutation({
     mutationFn: async () => {
@@ -132,6 +142,7 @@ export default function CatalogueImportsPage() {
         "products",
         "product",
         "variant-search",
+        "brand-colours",
         "stock-summary",
         "dashboard",
         "brands",
@@ -143,9 +154,17 @@ export default function CatalogueImportsPage() {
   const classicRows = (batch.data?.rows ?? []).filter((row) => !row.rowKey.startsWith("ai-"));
 
   const valid = classicRows.filter(
-    (row) => !row.error && ["PENDING", "APPROVED"].includes(row.status) && row.matchInfo.rowNumbers,
+    (row) => !row.error && (row.status==="APPROVED" || (row.status==="PENDING" && !row.matchInfo.requiresReview)) && row.matchInfo.rowNumbers,
   );
-  const errors = classicRows.filter((r) => r.error);
+  const media = <>
+    <PhotoReview key={"swatches-" + currentId} photos={pending.swatches.filter(p => p.importId === currentId)} />
+    <PhotoReview key={currentId} photos={pending.photos.filter(p => p.importId === currentId)} />
+  </>;
+  const errors = classicRows.filter(r=>r.error && !r.matchInfo.canLink && r.status!=="REJECTED");
+  const toReview = classicRows.filter(r=>(r.status==="ERROR" && r.matchInfo.canLink) ||
+    (r.status==="PENDING" && r.matchInfo.requiresReview));
+  const priority = new Set([...errors,...toReview]);
+  const sortedRows = [...priority,...classicRows.filter(row=>!priority.has(row))];
   return (
     <div>
       <PageHeader title={tr("Upload catalogue")} subtitle="Import product details and photos. New models start with zero recorded stock.">
@@ -179,8 +198,7 @@ export default function CatalogueImportsPage() {
           </a>
           <Card className="mb-5">
             <p className="mb-3 text-sm">
-              New products start at 0 recorded. Quantity columns are ignored. Use Stock overview to record
-              actual counts. Photos can be embedded in Excel or added later.
+              {tr("Leave SKU blank to generate it. Enter quantities separately in Stock overview. Photos can be added later.")}
             </p>
             <div className="flex flex-wrap items-center gap-3">
               <input
@@ -203,43 +221,41 @@ export default function CatalogueImportsPage() {
       )}
       <ErrorText error={batches.error ?? batch.error ?? pending.error} />
       <div className="grid gap-5 lg:grid-cols-[240px_minmax(0,1fr)]">
-        <Card>
-          <h2 className="mb-3 font-semibold">{tr("Import history")}</h2>
+        <details className="min-w-0 self-start rounded-xl border border-gray-200 bg-white p-4">
+          <summary className="cursor-pointer py-2 font-semibold">{tr("Import history")} ({batches.data?.length ?? 0})</summary>
           <div className="space-y-2">
             {batches.data?.map((item) => (
               <button
                 key={item.id}
                 onClick={() => {
-                  setSelected(item.id);
-                  setLimit(50);
+                  setSelected(item.id, item.sourceType === "application/pdf");
                 }}
                 className={`block w-full rounded-lg border p-3 text-left text-sm ${item.id === currentId ? "border-green-700 bg-green-50" : "border-gray-200"}`}
               >
                 <span className="block truncate font-medium">{item.sourceName}</span>
                 <span className="text-gray-500">
-                  {item.status} · {new Date(item.uploadedAt).toLocaleDateString()}
+                  {new Date(item.uploadedAt).toLocaleDateString("en-IN")} · {item.remaining ? item.remaining + " " + tr("to review") : item.status === "COMPLETED" ? tr("Added") : tr("Open")}
                 </span>
               </button>
             ))}
           </div>
-        </Card>
+        </details>
         <div className="min-w-0 space-y-5">
-          <PhotoReview key={"swatches-" + currentId} photos={pending.swatches.filter((p) => p.importId === currentId)} />
-          <PhotoReview key={currentId} photos={pending.photos.filter((p) => p.importId === currentId)} />
           {batch.data?.pdfProgress ? (
-            <PdfReview batch={batch.data} key={batch.data.id} refresh={refresh} />
+            <PdfReview media={media} batch={batch.data} key={batch.data.id} refresh={refresh} />
           ) : (
             batch.data && (
               <>
+                {media}
                 <Card>
                   <h2 className="break-all font-semibold">{batch.data.sourceName}</h2>
                   <p className="my-2 text-sm">
-                    {valid.length} ready · {errors.length} with errors. Existing products and SKUs are kept.
+                    {valid.length} {tr("Ready")} · {toReview.length} {tr("Review updates")} · {errors.length} {tr("Errors")}
                     Approval creates missing brands, categories and variants.
                   </p>
                   <button
                     className={primaryBtn}
-                    disabled={!valid.length || finalize.isPending || reviewRow.isPending}
+                    disabled={!valid.length || matching || finalize.isPending || reviewRow.isPending}
                     onClick={() => finalize.mutate(batch.data!.id)}
                   >
                     {finalize.isPending ? tr("Importing…") : "Approve and import " + valid.length + " models"}
@@ -258,7 +274,7 @@ export default function CatalogueImportsPage() {
                     </p>
                   )}
                   <div className="mt-3 divide-y divide-gray-200">
-                    {[...errors, ...classicRows.filter((r) => !r.error)].slice(0, limit).map((row) => {
+                    {sortedRows.slice(0, limit).map((row) => {
                       const p = row.extractedData,
                         m = row.matchInfo;
                       return (
@@ -268,7 +284,7 @@ export default function CatalogueImportsPage() {
                               Row {m.rowNumbers?.join(", ") ?? row.rowKey} · {p.name || "Missing name"}{" "}
                               {p.modelCode}
                             </b>
-                            {row.status === "PENDING" && m.rowNumbers && (
+                            {(row.status === "PENDING" || (row.status==="ERROR" && m.canLink)) && m.rowNumbers && (
                               <button
                                 className="text-red-700"
                                 disabled={reviewRow.isPending || finalize.isPending}
@@ -290,13 +306,13 @@ export default function CatalogueImportsPage() {
                                   m.newVariants +
                                   " new variants"
                                 : "Previous import – upload a new spreadsheet"
-                              : row.status}
+                              : row.status==="APPROVED" ? tr("Ready") : row.status}
                           </p>
                           {row.error && <p className="text-red-700">{row.error}</p>}
                           {p.variants?.map((v, i) => (
                             <p key={i}>
                               {[
-                                v.sku || "Automatic SKU",
+                                v.sku || tr("Automatic SKU"),
                                 v.colour,
                                 v.colourCode,
                                 v.size,
@@ -311,6 +327,8 @@ export default function CatalogueImportsPage() {
                             {Array.isArray(p.specifications) &&
                               p.specifications.map((v) => v.label + ": " + v.value).join(" · ")}
                           </p>
+                          {m.rowNumbers && ((!row.error && ["PENDING","APPROVED"].includes(row.status)) || (m.canLink && row.status==="ERROR")) &&
+                            <SheetUpdate key={row.reviewedAt??row.id} batch={batch.data!.id} row={row} refresh={refresh}/>}
                         </div>
                       );
                     })}

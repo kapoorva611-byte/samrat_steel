@@ -92,6 +92,13 @@ it("reviews PDF lines, confirms one suggested match and excludes an incorrect ro
       .patch(base + "/lines/" + row.id)
       .send({ ...row, matchClass: "EXACT", skipped: row.id !== first.id })
       .expect(200);
+  const header = {supplierId:supplier.id,invoiceNumber:"02775",destinationGodownId:godown.id};
+  await agent.patch(base).send({...header,reviewedQuantity:84}).expect(200);
+  await agent.patch(base).send(header).expect(200);
+  const conflict=await agent.post(base+"/approve").expect(400);
+  expect(conflict.body.error).toMatch(/total pieces/);
+  expect(await prisma.purchaseInvoice.count()).toBe(0);
+  await agent.patch(base).send({...header,reviewedQuantity:72}).expect(200);
   const saved = (await agent.post(base + "/approve").expect(201)).body;
   expect(saved.lines).toHaveLength(1);
   expect(await prisma.stockMovement.count()).toBe(0);
@@ -243,7 +250,7 @@ it("creates invoice-only models at receipt approval, reuses existing variants an
 }, 60000);
 
 it("rechecks two invoice imports for the same unstocked model under concurrent count approval", async () => {
-  const admin = await loginWith(["purchases.manage", "stock.manage", "catalogue.manage"]);
+  const admin = await loginWith(["purchases.manage", "stock.manage", "catalogue.manage"], "admin@example.test", "Admin");
   const manager = await loginWith(["stock.request"], "counter@example.test");
   const supplier = await prisma.supplier.create({ data: { name: "Example" } });
   const shop = await prisma.godown.create({ data: { name: "Shop" } });
@@ -257,7 +264,7 @@ it("rechecks two invoice imports for the same unstocked model under concurrent c
     await admin.patch(url).send({ supplierId: supplier.id, invoiceNumber: "B-" + qty, destinationGodownId: shop.id }).expect(200);
     const line = batch.lines[0];
     await admin.patch(url + "/lines/" + line.id).send({
-      ...line, newModel: { name: qty === 2 ? "Oak Chair" : "OAK CHAIR", brand: "Oak", modelCode: "O-100" },
+      ...line, sellingPrice:"245.50", newModel: { name: qty === 2 ? "Oak Chair" : "OAK CHAIR", brand: "Oak", modelCode: "O-100" },
     }).expect(200);
     const invoice = (await admin.post(url + "/approve").expect(201)).body;
     const receipt = (await manager.post("/api/purchases/invoices/" + invoice.id + "/receipts").send({
@@ -272,6 +279,7 @@ it("rechecks two invoice imports for the same unstocked model under concurrent c
   expect(await prisma.product.count()).toBe(1);
   expect(await prisma.productVariant.count()).toBe(1);
   expect(await prisma.supplierProductMapping.count()).toBe(1);
+  expect((await prisma.productVariant.findFirstOrThrow()).listPrice?.toString()).toBe("245.5");
   expect(await prisma.stockLevel.findMany()).toMatchObject([{quantity:5}]);
   expect(await prisma.stockMovement.count()).toBe(2);
 }, 60000);
